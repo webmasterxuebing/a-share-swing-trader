@@ -193,7 +193,7 @@ def market_context():
         futures = [pool.submit(load_one, item) for item in MARKET_INDEXES.items()]
         for future in futures:
             try:
-                name, score, ret = future.result(timeout=7)
+                name, score, ret = future.result(timeout=5)
                 names.append(name); scores.append(score); returns.append(ret)
             except Exception:
                 continue
@@ -436,7 +436,7 @@ def scan():
             try:
                 results.append(future.result(timeout=20))
             except Exception as exc:
-                errors.append({"code": code, "name": get_stock_name(code), "error": str(exc)})
+                errors.append({"code": code, "name": STOCK_NAMES.get(code, "名称待获取"), "error": str(exc)})
     results.sort(key=lambda z: z["score"], reverse=True)
     return jsonify({"results": results, "errors": errors, "market": market,
                     "updated_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S")})
