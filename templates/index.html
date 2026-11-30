@@ -62,10 +62,15 @@ async function loadChart(code){
   const c=j.candles,x=c.map(v=>v.date);
   const candle={x,open:c.map(v=>v.open),high:c.map(v=>v.high),low:c.map(v=>v.low),close:c.map(v=>v.close),type:"candlestick",name:"日K"};
   const lines=[5,10,20,60].map(n=>({x,y:c.map(v=>v["ema"+n]),type:"scatter",mode:"lines",name:"EMA"+n,line:{width:1.2}}));
-  Plotly.newPlot("chart",[candle,...lines],{paper_bgcolor:"#121d30",plot_bgcolor:"#121d30",font:{color:"#dce6f5"},xaxis:{rangeslider:{visible:false},gridcolor:"#26364e"},yaxis:{gridcolor:"#26364e"},legend:{orientation:"h"},margin:{l:55,r:20,t:15,b:40}},{responsive:true});
+  const marks=j.swing_markers||[];
+  const buys=marks.filter(m=>m.type==="buy"),sells=marks.filter(m=>m.type==="sell");
+  const buyTrace={x:buys.map(m=>m.date),y:buys.map(m=>m.price),text:buys.map(m=>"买"),customdata:buys.map(m=>m.reason),type:"scatter",mode:"markers+text",name:"波段买点",textposition:"bottom center",textfont:{color:"#16c784",size:13},marker:{symbol:"triangle-up",size:13,color:"#16c784",line:{width:1,color:"#ffffff"}},hovertemplate:"%{x}<br>波段买点：%{customdata}<extra></extra>"};
+  const sellTrace={x:sells.map(m=>m.date),y:sells.map(m=>m.price),text:sells.map(m=>"卖"),customdata:sells.map(m=>m.reason),type:"scatter",mode:"markers+text",name:"波段卖点",textposition:"top center",textfont:{color:"#ea5455",size:13},marker:{symbol:"triangle-down",size:13,color:"#ea5455",line:{width:1,color:"#ffffff"}},hovertemplate:"%{x}<br>波段卖点：%{customdata}<extra></extra>"};
+  Plotly.newPlot("chart",[candle,...lines,buyTrace,sellTrace],{paper_bgcolor:"#121d30",plot_bgcolor:"#121d30",font:{color:"#dce6f5"},xaxis:{rangeslider:{visible:false},gridcolor:"#26364e"},yaxis:{gridcolor:"#26364e"},legend:{orientation:"h"},margin:{l:55,r:20,t:15,b:40}},{responsive:true});
   const s=j.summary||{},parts=s.scores||{};
   const detail=Object.entries(parts).map(([k,v])=>k+" "+(v===null?"缺失":v)).join("｜");
-  document.getElementById("reasons").textContent="综合评分 "+s.score+"｜"+s.signal+"｜"+detail+"｜行业："+(s.sector||"未知")+"｜"+(s.reasons||[]).join("；");
+  const markerText=marks.length?("｜波段标记："+marks.map(m=>m.date+" "+m.label).join("、")):"｜当前K线范围内暂无完整买卖信号";
+  document.getElementById("reasons").textContent="综合评分 "+s.score+"｜"+s.signal+"｜"+detail+"｜行业："+(s.sector||"未知")+markerText+"｜"+(s.reasons||[]).join("；");
  }catch(e){document.getElementById("reasons").textContent=e.message}
 }
 </script>
