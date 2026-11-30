@@ -248,33 +248,56 @@ def calc_indicators(df):
 
 
 def detect_swing_markers(df):
-    """Mark the first technical entry and the corresponding trend-exit bar for each swing."""
+    """Detect swing entries/exits over the full available history, then let the API clip to visible candles."""
     marks = []
     in_swing = False
-    previous_buy_condition = False
-    for i, row in df.iterrows():
+    for i in range(len(df)):
+        row = df.iloc[i]
+        prev = df.iloc[i - 1] if i > 0 else None
         close = float(row.close)
-        ema20 = float(row.ema20)
-        distance = (close / ema20 - 1) * 100 if ema20 else 999
+        ema5, ema10, ema20 = float(row.ema5), float(row.ema10), float(row.ema20)
+        macd = float(row.macd)
         rsi = float(row.rsi)
-        buy_condition = (
-            close > ema20 and float(row.ema5) > float(row.ema10)
-            and float(row.macd) > 0 and 45 <= rsi <= 68
-            and 0 <= distance <= 5
+        distance = (close / ema20 - 1) * 100 if ema20 else 999
+        prev_macd = float(prev.macd) if prev is not None else macd
+        prev_close = float(prev.close) if prev is not None else close
+        prev_ema20 = float(prev.ema20) if prev is not None else ema20
+        prev_ema5 = float(prev.ema5) if prev is not None else ema5
+        prev_ema10 = float(prev.ema10) if prev is not None else ema10
+
+        # Entry: accept either a fresh reclaim of EMA20 or an established healthy uptrend.
+        # This is intentionally less restrictive than the real-time six-dimension score.
+        trend_up = close > ema20 and ema5 > ema10 and (macd > 0 or macd > prev_macd)
+        buy_cross = prev is not None and prev_close <= prev_ema20 and close > ema20 and ema5 > ema10
+        buy_condition = trend_up and 38 <= rsi <= 78 and distance <= 8
+
+        # Exit after the active swing loses its medium-term trend, with momentum confirmation.
+        sell_condition = (
+            close < ema20 and (ema5 < ema10 or macd < 0)
+        ) or (
+            close < ema10 and ema5 < ema10 and macd < 0 and macd < prev_macd
         )
-        # Only the first qualifying candle starts a swing; do not repeat BUY labels
-        # while the same uptrend remains active.
-        if buy_condition and not previous_buy_condition and not in_swing:
-            marks.append({"date": row.date.strftime("%Y-%m-%d"), "type": "buy",
-                          "label": "买", "price": round(float(row.low) * 0.985, 3),
-                          "reason": "站上EMA20、短均线转强、MACD为正且位置不过度偏离"})
+
+        if not in_swing and buy_condition:
+            reason = ("收盘重新站上EMA20且短均线转强" if buy_cross
+                      else "处于EMA20上方，短均线与MACD显示波段转强")
+            atr = float(row.atr) if pd.notna(row.atr) else max(close * 0.02, 0.01)
+            marks.append({
+                "date": pd.to_datetime(row.date).strftime("%Y-%m-%d"),
+                "type": "buy", "label": "买",
+                "price": round(float(row.low) - atr * 0.25, 3),
+                "reason": reason
+            })
             in_swing = True
-        elif in_swing and close < ema20 and float(row.macd) < 0:
-            marks.append({"date": row.date.strftime("%Y-%m-%d"), "type": "sell",
-                          "label": "卖", "price": round(float(row.high) * 1.015, 3),
-                          "reason": "收盘跌破EMA20且MACD转弱，波段退出提示"})
+        elif in_swing and sell_condition:
+            atr = float(row.atr) if pd.notna(row.atr) else max(close * 0.02, 0.01)
+            marks.append({
+                "date": pd.to_datetime(row.date).strftime("%Y-%m-%d"),
+                "type": "sell", "label": "卖",
+                "price": round(float(row.high) + atr * 0.25, 3),
+                "reason": "跌破中期均线且短线趋势/动能转弱，波段退出提示"
+            })
             in_swing = False
-        previous_buy_condition = buy_condition
     return marks
 
 def score_market():
@@ -406,8 +429,14 @@ def history(code):
     try:
         code = normalize_code(code)
         data = analyze(code)
-        df = data.pop("history")
-        markers = detect_swing_markers(df)
+        data.pop("history")
+        # Detect signals over the full 260-bar history so the first visible candle
+        # is not incorrectly treated as the beginning of a swing.
+        full_df = calc_indicators(get_history(code, 260))
+        markers_all = detect_swing_markers(full_df)
+        df = full_df.tail(120).reset_index(drop=True)
+        visible_dates = set(df["date"].dt.strftime("%Y-%m-%d"))
+        markers = [m for m in markers_all if m["date"] in visible_dates]
         marker_by_date = {m["date"]: m for m in markers}
         candles = []
         for _, r in df.iterrows():
