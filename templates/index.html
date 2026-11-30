@@ -69,7 +69,7 @@ async function loadChart(code){
   Plotly.newPlot("chart",[candle,...lines,buyTrace,sellTrace],{paper_bgcolor:"#121d30",plot_bgcolor:"#121d30",font:{color:"#dce6f5"},xaxis:{rangeslider:{visible:false},gridcolor:"#26364e"},yaxis:{gridcolor:"#26364e"},legend:{orientation:"h"},margin:{l:55,r:20,t:15,b:40}},{responsive:true});
   const s=j.summary||{},parts=s.scores||{};
   const detail=Object.entries(parts).map(([k,v])=>k+" "+(v===null?"缺失":v)).join("｜");
-  const markerText=marks.length?("｜波段标记："+marks.map(m=>m.date+" "+m.label).join("、")):"｜当前K线范围内暂无完整买卖信号";
+  const buyCount=buys.length,sellCount=sells.length;\n  const markerText="｜历史买点："+buyCount+" 个，历史卖点："+sellCount+" 个"+(marks.length?"（"+marks.map(m=>m.date+" "+m.label).join("、")+"）":"｜最近120根K线未触发波段条件");
   document.getElementById("reasons").textContent="综合评分 "+s.score+"｜"+s.signal+"｜"+detail+"｜行业："+(s.sector||"未知")+markerText+"｜"+(s.reasons||[]).join("；");
  }catch(e){document.getElementById("reasons").textContent=e.message}
 }
