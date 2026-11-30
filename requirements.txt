@@ -3,3 +3,4 @@ gunicorn==23.0.0
 akshare==1.16.98
 pandas>=2.2.3,<3
 numpy>=2.2,<3
+requests>=2.32,<3
