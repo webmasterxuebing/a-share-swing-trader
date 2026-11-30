@@ -21,9 +21,37 @@ STOCK_NAMES = {
     "002594": "比亚迪", "601318": "中国平安", "600036": "招商银行",
     "000333": "美的集团", "002415": "海康威视"
 }
+STOCK_NAME_CACHE = {}
+STOCK_NAME_LOCK = threading.Lock()
 
 def get_stock_name(code):
-    return STOCK_NAMES.get(code, "名称待补充")
+    # 先使用本地常用股名称，再动态查询腾讯证券名称接口，支持用户自定义代码
+    if code in STOCK_NAMES:
+        return STOCK_NAMES[code]
+    with STOCK_NAME_LOCK:
+        cached = STOCK_NAME_CACHE.get(code)
+        if cached:
+            return cached
+    symbol = market_symbol(code)
+    try:
+        response = requests.get(
+            "https://qt.gtimg.cn/q=" + symbol,
+            headers={"User-Agent": "Mozilla/5.0", "Referer": "https://gu.qq.com/"},
+            timeout=(3, 6)
+        )
+        response.raise_for_status()
+        raw = response.content.decode("gbk", errors="replace").strip()
+        if "=" in raw:
+            payload = raw.split("=", 1)[1].strip().strip('";')
+            fields = payload.split("~")
+            if len(fields) > 2 and fields[1].strip() and fields[1].strip() != code:
+                name = fields[1].strip()
+                with STOCK_NAME_LOCK:
+                    STOCK_NAME_CACHE[code] = name
+                return name
+    except Exception:
+        pass
+    return "名称获取失败"
 
 def normalize_code(code):
     code = str(code).strip().replace(".", "")
