@@ -10,48 +10,18 @@ import numpy as np
 import akshare as ak
 
 app = Flask(__name__)
-CACHE = {}
-CACHE_LOCK = threading.Lock()
-CACHE_SECONDS = 300
+CACHE, CACHE_LOCK, CACHE_SECONDS = {}, threading.Lock(), 300
+CONTEXT_CACHE, CONTEXT_LOCK = {}, threading.Lock()
+CONTEXT_SECONDS = 6 * 60 * 60
 
 DEFAULT_CODES = ["600519", "000858", "300750", "002594", "601318", "600036", "000333", "002415"]
-
 STOCK_NAMES = {
     "600519": "贵州茅台", "000858": "五粮液", "300750": "宁德时代",
     "002594": "比亚迪", "601318": "中国平安", "600036": "招商银行",
     "000333": "美的集团", "002415": "海康威视"
 }
-STOCK_NAME_CACHE = {}
-STOCK_NAME_LOCK = threading.Lock()
-
-def get_stock_name(code):
-    # 先使用本地常用股名称，再动态查询腾讯证券名称接口，支持用户自定义代码
-    if code in STOCK_NAMES:
-        return STOCK_NAMES[code]
-    with STOCK_NAME_LOCK:
-        cached = STOCK_NAME_CACHE.get(code)
-        if cached:
-            return cached
-    symbol = market_symbol(code)
-    try:
-        response = requests.get(
-            "https://qt.gtimg.cn/q=" + symbol,
-            headers={"User-Agent": "Mozilla/5.0", "Referer": "https://gu.qq.com/"},
-            timeout=(3, 6)
-        )
-        response.raise_for_status()
-        raw = response.content.decode("gbk", errors="replace").strip()
-        if "=" in raw:
-            payload = raw.split("=", 1)[1].strip().strip('";')
-            fields = payload.split("~")
-            if len(fields) > 2 and fields[1].strip() and fields[1].strip() != code:
-                name = fields[1].strip()
-                with STOCK_NAME_LOCK:
-                    STOCK_NAME_CACHE[code] = name
-                return name
-    except Exception:
-        pass
-    return "名称获取失败"
+STOCK_NAME_CACHE, STOCK_NAME_LOCK = {}, threading.Lock()
+MARKET_INDEXES = {"sh000001": "上证指数", "sz399001": "深证成指", "sz399006": "创业板指"}
 
 def normalize_code(code):
     code = str(code).strip().replace(".", "")
@@ -62,16 +32,35 @@ def normalize_code(code):
 def market_symbol(code):
     return ("sh" if code.startswith(("6", "9")) else "sz") + code
 
+def get_stock_name(code):
+    if code in STOCK_NAMES:
+        return STOCK_NAMES[code]
+    with STOCK_NAME_LOCK:
+        if code in STOCK_NAME_CACHE:
+            return STOCK_NAME_CACHE[code]
+    try:
+        r = requests.get("https://qt.gtimg.cn/q=" + market_symbol(code),
+                         headers={"User-Agent": "Mozilla/5.0", "Referer": "https://gu.qq.com/"},
+                         timeout=(3, 6))
+        r.raise_for_status()
+        raw = r.content.decode("gbk", errors="replace").strip()
+        fields = raw.split("=", 1)[1].strip().strip('";').split("~")
+        if len(fields) > 2 and fields[1].strip() and fields[1].strip() != code:
+            name = fields[1].strip()
+            with STOCK_NAME_LOCK:
+                STOCK_NAME_CACHE[code] = name
+            return name
+    except Exception:
+        pass
+    return "名称获取失败"
+
 def get_tencent_history(code, days=260):
     symbol = market_symbol(code)
     url = "https://web.ifzq.gtimg.cn/appstock/app/fqkline/get"
     params = {"_var": "kline_dayqfq", "param": f"{symbol},day,,,{max(days, 120)},qfq"}
-    headers = {
-        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/120 Safari/537.36",
-        "Referer": "https://finance.qq.com/",
-        "Accept": "application/json, text/javascript, */*; q=0.01",
-        "Connection": "close"
-    }
+    headers = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/120 Safari/537.36",
+               "Referer": "https://finance.qq.com/", "Accept": "application/json, text/javascript, */*; q=0.01",
+               "Connection": "close"}
     response = requests.get(url, params=params, headers=headers, timeout=(5, 15))
     response.raise_for_status()
     raw = response.text.strip()
@@ -84,36 +73,33 @@ def get_tencent_history(code, days=260):
     rows = node.get("qfqday") or node.get("day") or node.get("qfq_day")
     if not rows:
         raise RuntimeError("腾讯行情未返回日K线")
+    return parse_rows(rows, days, "腾讯历史K线")
+
+def parse_rows(rows, days, source):
     parsed = []
     for row in rows:
         if not isinstance(row, (list, tuple)) or len(row) < 6:
             continue
         try:
-            parsed.append({
-                "date": pd.to_datetime(row[0]),
-                "open": float(row[1]), "close": float(row[2]),
-                "high": float(row[3]), "low": float(row[4]),
-                "volume": float(row[5])
-            })
+            parsed.append({"date": pd.to_datetime(row[0]), "open": float(row[1]), "close": float(row[2]),
+                           "high": float(row[3]), "low": float(row[4]), "volume": float(row[5])})
         except (TypeError, ValueError):
             continue
     df = pd.DataFrame(parsed)
     if df.empty:
-        raise RuntimeError("腾讯K线数据解析后为空")
-    df = df.dropna(subset=["date","open","close","high","low"]).sort_values("date").tail(days).reset_index(drop=True)
+        raise RuntimeError("行情数据解析后为空")
+    df = df.dropna(subset=["date", "open", "close", "high", "low"]).sort_values("date").tail(days).reset_index(drop=True)
     if len(df) < 70:
-        raise RuntimeError(f"腾讯历史K线不足70根（仅{len(df)}根）")
-    df["source"] = "腾讯历史K线"
+        raise RuntimeError(f"有效历史K线不足70根（仅{len(df)}根）")
+    df["source"] = source
     return df
 
 def get_history(code, days=260):
-    key = (code, days)
-    now = time.time()
+    key, now = ("stock", code, days), time.time()
     with CACHE_LOCK:
         item = CACHE.get(key)
         if item and now - item["time"] < CACHE_SECONDS:
             return item["data"].copy()
-
     errors = []
     try:
         df = get_tencent_history(code, days)
@@ -122,29 +108,19 @@ def get_history(code, days=260):
         return df
     except Exception as exc:
         errors.append(f"腾讯：{exc}")
-
-    # 腾讯接口不可用时，才尝试 AkShare / 东方财富作为备用源
     end = datetime.now().strftime("%Y%m%d")
     start = (datetime.now() - timedelta(days=max(days * 2, 400))).strftime("%Y%m%d")
     for adjust in ("qfq", ""):
         try:
-            df = ak.stock_zh_a_hist(symbol=code, period="daily", start_date=start,
-                                    end_date=end, adjust=adjust)
+            df = ak.stock_zh_a_hist(symbol=code, period="daily", start_date=start, end_date=end, adjust=adjust)
             if df is None or df.empty:
                 raise RuntimeError("返回空数据")
-            df = df.rename(columns={
-                "日期":"date", "开盘":"open", "收盘":"close", "最高":"high", "最低":"low",
-                "成交量":"volume", "成交额":"amount", "振幅":"amplitude",
-                "涨跌幅":"pct_change", "涨跌额":"change", "换手率":"turnover"
-            })
-            needed = ["date","open","close","high","low","volume"]
-            if not all(c in df.columns for c in needed):
-                raise RuntimeError("行情字段不完整")
-            for col in ["open","close","high","low","volume","amount","pct_change","turnover"]:
-                if col in df.columns:
-                    df[col] = pd.to_numeric(df[col], errors="coerce")
+            df = df.rename(columns={"日期":"date", "开盘":"open", "收盘":"close", "最高":"high",
+                                    "最低":"low", "成交量":"volume"})
+            for col in ["open", "close", "high", "low", "volume"]:
+                df[col] = pd.to_numeric(df[col], errors="coerce")
             df["date"] = pd.to_datetime(df["date"])
-            df = df.dropna(subset=["date","open","close","high","low"]).sort_values("date").tail(days).reset_index(drop=True)
+            df = df.dropna(subset=["date", "open", "close", "high", "low"]).sort_values("date").tail(days).reset_index(drop=True)
             if len(df) < 70:
                 raise RuntimeError(f"有效历史K线不足70根（仅{len(df)}根）")
             df["source"] = "AkShare备用源"
@@ -155,16 +131,111 @@ def get_history(code, days=260):
             errors.append(f"AkShare({adjust or '不复权'})：{exc}")
     raise RuntimeError(f"获取 {code} 行情失败；" + "；".join(errors))
 
+def get_index_history(symbol, days=100):
+    key, now = ("index", symbol, days), time.time()
+    with CONTEXT_LOCK:
+        item = CONTEXT_CACHE.get(key)
+        if item and now - item["time"] < CONTEXT_SECONDS:
+            return item["data"].copy()
+    errors = []
+    try:
+        url = "https://web.ifzq.gtimg.cn/appstock/app/fqkline/get"
+        r = requests.get(url, params={"param": f"{symbol},day,,,{days}"},
+                         headers={"User-Agent":"Mozilla/5.0", "Referer":"https://finance.qq.com/"},
+                         timeout=(4, 10))
+        r.raise_for_status()
+        payload = r.text.strip()
+        if "=" in payload and not payload.lstrip().startswith("{"):
+            payload = payload.split("=", 1)[1].strip().rstrip(";")
+        node = (json.loads(payload).get("data") or {}).get(symbol) or {}
+        rows = node.get("day") or node.get("qfqday") or []
+        df = parse_rows(rows, days, "腾讯指数")
+    except Exception as exc:
+        errors.append(str(exc))
+        try:
+            raw = ak.stock_zh_index_daily_em(symbol=symbol)
+            raw = raw.rename(columns={"date":"date", "open":"open", "close":"close", "high":"high", "low":"low", "volume":"volume"})
+            df = raw.tail(days).copy()
+            df["date"] = pd.to_datetime(df["date"])
+            for c in ["open", "close", "high", "low", "volume"]:
+                df[c] = pd.to_numeric(df[c], errors="coerce")
+            df = df.dropna(subset=["date", "open", "close", "high", "low"]).reset_index(drop=True)
+            if len(df) < 30:
+                raise RuntimeError("指数历史数据不足")
+        except Exception as fallback:
+            raise RuntimeError("指数数据不可用：" + "；".join(errors + [str(fallback)]))
+    with CONTEXT_LOCK:
+        CONTEXT_CACHE[key] = {"time": now, "data": df.copy()}
+    return df
+
+def get_cached_context(key, loader):
+    now = time.time()
+    with CONTEXT_LOCK:
+        item = CONTEXT_CACHE.get(key)
+        if item and now - item["time"] < CONTEXT_SECONDS:
+            return item["data"]
+    value = loader()
+    with CONTEXT_LOCK:
+        CONTEXT_CACHE[key] = {"time": now, "data": value}
+    return value
+
+def market_context():
+    scores, returns = [], []
+    names = []
+    for symbol, name in MARKET_INDEXES.items():
+        try:
+            d = calc_indicators(get_index_history(symbol, 100))
+            x = d.iloc[-1]
+            s = (4 if x.close > x.ema20 else 0) + (3 if x.ema5 > x.ema20 else 0) + (3 if x.close > d.iloc[-6].close else 0)
+            scores.append(s)
+            returns.append(float(x.close / d.iloc[-6].close - 1) * 100)
+            names.append(name)
+        except Exception:
+            continue
+    if not scores:
+        return {"score": None, "state": "数据暂缺", "detail": "大盘指数数据暂不可用"}
+    score = round(float(np.mean(scores)))
+    state = "偏强" if score >= 7 else ("震荡" if score >= 4 else "偏弱")
+    return {"score": score, "state": state, "detail": "、".join(names), "return_5d": round(float(np.mean(returns)), 2)}
+
+def get_stock_sector(code):
+    def load():
+        info = ak.stock_individual_info_em(symbol=code)
+        if info is None or info.empty:
+            return ""
+        row = info[info["item"].astype(str).str.contains("行业", na=False)]
+        return str(row.iloc[0]["value"]).strip() if not row.empty else ""
+    try:
+        return get_cached_context(("sector-name", code), load)
+    except Exception:
+        return ""
+
+def get_sector_history(sector):
+    def load():
+        end = datetime.now().strftime("%Y%m%d")
+        start = (datetime.now() - timedelta(days=260)).strftime("%Y%m%d")
+        d = ak.stock_board_industry_hist_em(symbol=sector, period="日k", start_date=start, end_date=end, adjust="")
+        if d is None or d.empty:
+            raise RuntimeError("板块历史数据为空")
+        d = d.rename(columns={"日期":"date", "开盘":"open", "收盘":"close", "最高":"high", "最低":"low", "成交量":"volume"})
+        d["date"] = pd.to_datetime(d["date"])
+        for c in ["open", "close", "high", "low", "volume"]:
+            d[c] = pd.to_numeric(d[c], errors="coerce")
+        d = d.dropna(subset=["date", "open", "close", "high", "low"]).sort_values("date").tail(100).reset_index(drop=True)
+        if len(d) < 30:
+            raise RuntimeError("板块历史数据不足")
+        return d
+    return get_cached_context(("sector-history", sector), load)
+
 def calc_indicators(df):
     d = df.copy()
-    for n in [5,10,20,60]:
+    for n in [5, 10, 20, 60]:
         d[f"ema{n}"] = d["close"].ewm(span=n, adjust=False).mean()
     d["dif"] = d["close"].ewm(span=12, adjust=False).mean() - d["close"].ewm(span=26, adjust=False).mean()
     d["dea"] = d["dif"].ewm(span=9, adjust=False).mean()
     d["macd"] = (d["dif"] - d["dea"]) * 2
     delta = d["close"].diff()
-    gain = delta.clip(lower=0).rolling(14).mean()
-    loss = (-delta.clip(upper=0)).rolling(14).mean()
+    gain, loss = delta.clip(lower=0).rolling(14).mean(), (-delta.clip(upper=0)).rolling(14).mean()
     rs = gain / loss.replace(0, np.nan)
     d["rsi"] = (100 - 100 / (1 + rs)).fillna(50)
     prev = d["close"].shift(1)
@@ -175,50 +246,91 @@ def calc_indicators(df):
     d["high20"] = d["high"].shift(1).rolling(20).max()
     return d
 
+def score_market():
+    return market_context()
+
 def analyze(code):
     df = calc_indicators(get_history(code))
     x, p = df.iloc[-1], df.iloc[-2]
-    score = 0
+    market = score_market()
+    sector_name = get_stock_sector(code)
+    sector_score = None
+    sector_state = "未获取"
     reasons = []
-    if x.ema5 > x.ema10 > x.ema20:
-        score += 25; reasons.append("短期均线多头排列")
-    elif x.ema5 > x.ema10:
-        score += 12; reasons.append("短均线转强")
-    if x.close > x.ema20:
-        score += 15; reasons.append("收盘站上EMA20")
-    if x.close > x.ema60:
-        score += 10; reasons.append("中期趋势偏强")
-    if x.macd > 0 and x.dif > x.dea:
-        score += 15; reasons.append("MACD多头")
-    if 45 <= x.rsi <= 68:
-        score += 10; reasons.append("RSI处于相对健康区间")
-    elif 35 <= x.rsi < 45:
-        score += 5; reasons.append("RSI低位修复")
-    if pd.notna(x.vol_ratio) and x.vol_ratio >= 1.3:
-        score += 10; reasons.append("成交量放大")
-    if pd.notna(x.high20) and x.close > x.high20:
-        score += 15; reasons.append("收盘突破20日高点")
-    if x.rsi > 75:
-        score -= 12; reasons.append("RSI偏热，谨防追高")
-    if x.close < x.ema20:
-        score -= 10; reasons.append("跌破EMA20")
-    score = int(max(0, min(100, score)))
-    if x.close > x.ema20 and x.ema5 > x.ema10 and score >= 70:
-        signal = "关注买入"
-    elif x.close < x.ema20 and x.macd < 0:
-        signal = "减仓/观望"
-    elif score >= 55:
+    if sector_name:
+        try:
+            sd = calc_indicators(get_sector_history(sector_name))
+            sx = sd.iloc[-1]
+            sector_score = (8 if sx.close > sx.ema20 else 0) + (5 if sx.ema5 > sx.ema20 else 0)
+            sector_score += 4 if sx.close > sd.iloc[-6].close else 0
+            market_ret = market.get("return_5d")
+            sector_ret = float(sx.close / sd.iloc[-6].close - 1) * 100
+            if market_ret is not None and sector_ret > market_ret:
+                sector_score += 3
+            sector_state = "强势" if sector_score >= 14 else ("一般" if sector_score >= 8 else "偏弱")
+        except Exception:
+            sector_name = sector_name + "（板块行情暂缺）"
+    # 25分：个股趋势
+    trend = (10 if x.ema5 > x.ema10 > x.ema20 else (5 if x.ema5 > x.ema10 else 0))
+    trend += 7 if x.close > x.ema20 else 0
+    trend += 5 if x.close > x.ema60 else 0
+    trend += 3 if x.macd > 0 and x.dif > x.dea else 0
+    if trend >= 18: reasons.append("个股中短期趋势偏强")
+    elif trend < 10: reasons.append("个股趋势偏弱")
+    # 20分：量价关系
+    vr = float(x.vol_ratio) if pd.notna(x.vol_ratio) else 0
+    volume = (8 if 1.2 <= vr <= 2.5 else (5 if vr > 2.5 else (3 if 0.8 <= vr < 1.2 else 0)))
+    volume += 5 if x.close > x.open else 0
+    volume += 3 if x.close > p.close else 0
+    volume += 4 if x.close > p.close and vr >= 1.0 else 0
+    volume = min(20, volume)
+    if vr >= 1.2 and x.close > p.close: reasons.append("价涨量增")
+    elif x.close < p.close and vr < 1: reasons.append("回调缩量")
+    # 15分：买入位置
+    distance = (float(x.close) / float(x.ema20) - 1) * 100 if x.ema20 else 0
+    entry = (8 if 0 <= distance <= 3 else (5 if 3 < distance <= 5 else (2 if 5 < distance <= 8 else 0)))
+    entry += 3 if x.close > x.ema20 else 0
+    entry += 4 if 45 <= x.rsi <= 65 else (2 if 40 <= x.rsi < 45 else 0)
+    if distance > 8: reasons.append("偏离EMA20较远，注意追高风险")
+    elif 0 <= distance <= 5: reasons.append("价格处于均线附近的可观察区域")
+    # 10分：风险控制，分数越高代表风险越可控
+    atr_pct = float(x.atr / x.close * 100) if x.close else 99
+    risk = (3 if 45 <= x.rsi <= 68 else (1 if 35 <= x.rsi < 45 else 0))
+    risk += 3 if atr_pct < 3 else (1 if atr_pct < 5 else 0)
+    risk += 2 if x.close > x.ema60 else 0
+    risk += 2 if abs(float(x.close / p.close - 1) * 100) < 7 else 0
+    if x.rsi > 75: reasons.append("RSI超买，谨防追高")
+    if atr_pct >= 5: reasons.append("近期波动较大，控制仓位")
+    # 市场10分、板块20分：数据缺失时不把缺失误判为0，按可用权重折算
+    parts = {"大盘": market.get("score"), "板块": sector_score, "趋势": trend, "量价": volume, "买点": entry, "风控": risk}
+    weights = {"大盘": 10, "板块": 20, "趋势": 25, "量价": 20, "买点": 15, "风控": 10}
+    earned = sum((parts[k] / weights[k]) * weights[k] for k in parts if parts[k] is not None)
+    available = sum(weights[k] for k in parts if parts[k] is not None)
+    score = int(round(earned / available * 100)) if available else 0
+    missing = []
+    if market.get("score") is None: missing.append("大盘")
+    if sector_score is None: missing.append("板块")
+    if missing: reasons.append("未取得" + "、".join(missing) + "数据，综合分按可用维度折算")
+    if score >= 85: signal = "强势关注"
+    elif score >= 70: signal = "关注买入"
+    elif score >= 55: signal = "等待回踩"
+    elif score >= 40: signal = "观望"
+    else: signal = "暂不介入"
+    if market.get("score") is not None and market["score"] <= 2 and signal in ("强势关注", "关注买入"):
         signal = "等待回踩"
-    else:
-        signal = "暂不介入"
+        reasons.append("大盘环境偏弱，暂缓追买")
     prev_close = float(p.close)
     change_pct = (float(x.close) / prev_close - 1) * 100 if prev_close else 0
     return {
-        "code": code, "name": get_stock_name(code), "date": x.date.strftime("%Y-%m-%d"), "close": round(float(x.close),2),
-        "change_pct": round(change_pct,2), "score": score, "signal": signal,
-        "ema20": round(float(x.ema20),2), "ema60": round(float(x.ema60),2),
-        "rsi": round(float(x.rsi),1), "vol_ratio": round(float(x.vol_ratio),2) if pd.notna(x.vol_ratio) else None,
-        "reasons": reasons, "history": df.tail(120)
+        "code": code, "name": get_stock_name(code), "sector": sector_name or "行业待获取",
+        "date": x.date.strftime("%Y-%m-%d"), "close": round(float(x.close), 2),
+        "change_pct": round(change_pct, 2), "score": score, "signal": signal,
+        "market_score": market.get("score"), "market_state": market.get("state"),
+        "sector_score": sector_score, "sector_state": sector_state,
+        "scores": parts, "missing_context": missing,
+        "ema20": round(float(x.ema20), 2), "ema60": round(float(x.ema60), 2),
+        "rsi": round(float(x.rsi), 1), "vol_ratio": round(vr, 2) if pd.notna(x.vol_ratio) else None,
+        "atr_pct": round(atr_pct, 2), "reasons": reasons, "history": df.tail(120)
     }
 
 @app.get("/")
@@ -227,7 +339,7 @@ def index():
 
 @app.get("/health")
 def health():
-    return jsonify({"status":"ok","service":"a-share-swing-trader"})
+    return jsonify({"status": "ok", "service": "a-share-swing-trader", "version": "2.0"})
 
 @app.get("/api/scan")
 def scan():
@@ -242,19 +354,21 @@ def scan():
             except ValueError:
                 continue
     if not codes:
-        return jsonify({"error":"请输入至少一个有效的6位股票代码"}), 400
+        return jsonify({"error": "请输入至少一个有效的6位股票代码"}), 400
     if len(codes) > 30:
-        return jsonify({"error":"单次最多扫描30只股票"}), 400
+        return jsonify({"error": "单次最多扫描30只股票"}), 400
     results, errors = [], []
+    market = market_context()
     for code in codes:
         try:
             data = analyze(code)
             data.pop("history", None)
             results.append(data)
         except Exception as exc:
-            errors.append({"code":code,"name":get_stock_name(code),"error":str(exc)})
-    results.sort(key=lambda z:z["score"], reverse=True)
-    return jsonify({"results":results,"errors":errors,"updated_at":datetime.now().strftime("%Y-%m-%d %H:%M:%S")})
+            errors.append({"code": code, "name": get_stock_name(code), "error": str(exc)})
+    results.sort(key=lambda z: z["score"], reverse=True)
+    return jsonify({"results": results, "errors": errors, "market": market,
+                    "updated_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S")})
 
 @app.get("/api/history/<code>")
 def history(code):
@@ -264,16 +378,14 @@ def history(code):
         df = data.pop("history")
         candles = []
         for _, r in df.iterrows():
-            candles.append({
-                "date":r.date.strftime("%Y-%m-%d"), "open":round(float(r.open),3),
-                "high":round(float(r.high),3), "low":round(float(r.low),3),
-                "close":round(float(r.close),3), "ema5":round(float(r.ema5),3),
-                "ema10":round(float(r.ema10),3), "ema20":round(float(r.ema20),3),
-                "ema60":round(float(r.ema60),3), "volume":float(r.volume)
-            })
-        return jsonify({"summary":data,"candles":candles})
+            candles.append({"date": r.date.strftime("%Y-%m-%d"), "open": round(float(r.open), 3),
+                            "high": round(float(r.high), 3), "low": round(float(r.low), 3),
+                            "close": round(float(r.close), 3), "ema5": round(float(r.ema5), 3),
+                            "ema10": round(float(r.ema10), 3), "ema20": round(float(r.ema20), 3),
+                            "ema60": round(float(r.ema60), 3), "volume": float(r.volume)})
+        return jsonify({"summary": {k:v for k,v in data.items() if k != "history"}, "candles": candles})
     except Exception as exc:
-        return jsonify({"error":str(exc)}), 502
+        return jsonify({"error": str(exc)}), 502
 
 if __name__ == "__main__":
     app.run(host="0.0.0.0", port=int(os.environ.get("PORT", 10000)))
