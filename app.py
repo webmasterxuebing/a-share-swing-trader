@@ -1,6 +1,8 @@
 import os
 import time
 import threading
+import json
+import requests
 from datetime import datetime, timedelta
 from flask import Flask, jsonify, render_template, request
 import pandas as pd
@@ -20,6 +22,53 @@ def normalize_code(code):
         raise ValueError("股票代码应为6位数字")
     return code
 
+def market_symbol(code):
+    return ("sh" if code.startswith(("6", "9")) else "sz") + code
+
+def get_tencent_history(code, days=260):
+    symbol = market_symbol(code)
+    url = "https://web.ifzq.gtimg.cn/appstock/app/fqkline/get"
+    params = {"_var": "kline_dayqfq", "param": f"{symbol},day,,,{max(days, 120)},qfq"}
+    headers = {
+        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/120 Safari/537.36",
+        "Referer": "https://finance.qq.com/",
+        "Accept": "application/json, text/javascript, */*; q=0.01",
+        "Connection": "close"
+    }
+    response = requests.get(url, params=params, headers=headers, timeout=(5, 15))
+    response.raise_for_status()
+    raw = response.text.strip()
+    if "=" in raw and not raw.lstrip().startswith("{"):
+        raw = raw.split("=", 1)[1].strip().rstrip(";")
+    payload = json.loads(raw)
+    node = (payload.get("data") or {}).get(symbol)
+    if not node:
+        raise RuntimeError("腾讯行情响应中没有该股票")
+    rows = node.get("qfqday") or node.get("day") or node.get("qfq_day")
+    if not rows:
+        raise RuntimeError("腾讯行情未返回日K线")
+    parsed = []
+    for row in rows:
+        if not isinstance(row, (list, tuple)) or len(row) < 6:
+            continue
+        try:
+            parsed.append({
+                "date": pd.to_datetime(row[0]),
+                "open": float(row[1]), "close": float(row[2]),
+                "high": float(row[3]), "low": float(row[4]),
+                "volume": float(row[5])
+            })
+        except (TypeError, ValueError):
+            continue
+    df = pd.DataFrame(parsed)
+    if df.empty:
+        raise RuntimeError("腾讯K线数据解析后为空")
+    df = df.dropna(subset=["date","open","close","high","low"]).sort_values("date").tail(days).reset_index(drop=True)
+    if len(df) < 70:
+        raise RuntimeError(f"腾讯历史K线不足70根（仅{len(df)}根）")
+    df["source"] = "腾讯历史K线"
+    return df
+
 def get_history(code, days=260):
     key = (code, days)
     now = time.time()
@@ -27,15 +76,25 @@ def get_history(code, days=260):
         item = CACHE.get(key)
         if item and now - item["time"] < CACHE_SECONDS:
             return item["data"].copy()
+
+    errors = []
+    try:
+        df = get_tencent_history(code, days)
+        with CACHE_LOCK:
+            CACHE[key] = {"time": now, "data": df.copy()}
+        return df
+    except Exception as exc:
+        errors.append(f"腾讯：{exc}")
+
+    # 腾讯接口不可用时，才尝试 AkShare / 东方财富作为备用源
     end = datetime.now().strftime("%Y%m%d")
     start = (datetime.now() - timedelta(days=max(days * 2, 400))).strftime("%Y%m%d")
-    last_error = None
-    for attempt in range(2):
+    for adjust in ("qfq", ""):
         try:
-            df = ak.stock_zh_a_hist(symbol=code, period="daily", start_date=start, end_date=end,
-                                    adjust="qfq" if attempt == 0 else "")
+            df = ak.stock_zh_a_hist(symbol=code, period="daily", start_date=start,
+                                    end_date=end, adjust=adjust)
             if df is None or df.empty:
-                raise RuntimeError("行情源返回空数据")
+                raise RuntimeError("返回空数据")
             df = df.rename(columns={
                 "日期":"date", "开盘":"open", "收盘":"close", "最高":"high", "最低":"low",
                 "成交量":"volume", "成交额":"amount", "振幅":"amplitude",
@@ -50,13 +109,14 @@ def get_history(code, days=260):
             df["date"] = pd.to_datetime(df["date"])
             df = df.dropna(subset=["date","open","close","high","low"]).sort_values("date").tail(days).reset_index(drop=True)
             if len(df) < 70:
-                raise RuntimeError("有效历史K线不足70根")
+                raise RuntimeError(f"有效历史K线不足70根（仅{len(df)}根）")
+            df["source"] = "AkShare备用源"
             with CACHE_LOCK:
                 CACHE[key] = {"time": now, "data": df.copy()}
             return df
         except Exception as exc:
-            last_error = exc
-    raise RuntimeError(f"获取 {code} 行情失败：{last_error}")
+            errors.append(f"AkShare({adjust or '不复权'})：{exc}")
+    raise RuntimeError(f"获取 {code} 行情失败；" + "；".join(errors))
 
 def calc_indicators(df):
     d = df.copy()
