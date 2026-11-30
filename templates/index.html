@@ -24,7 +24,7 @@ textarea{width:min(680px,100%);height:76px;resize:vertical}button{background:#24
 <h3>自选股批量扫描</h3><p class="muted">输入6位股票代码，以逗号或换行分隔；最多30只。默认示例可直接扫描。</p>
 <div class="controls"><textarea id="codes">{{ defaults }}</textarea><button id="scanBtn" onclick="scan()">开始扫描</button></div>
 <div class="stats"><div class="stat"><span class="muted">扫描成功</span><b id="count">0</b></div><div class="stat"><span class="muted">关注买入</span><b id="buys" class="buy">0</b></div><div class="stat"><span class="muted">等待回踩</span><b id="waits">0</b></div><div class="stat"><span class="muted">减仓/观望</span><b id="sells" class="sell">0</b></div></div>
-<div id="errors" class="error"></div><div class="tablewrap"><table><thead><tr><th>代码</th><th>最新收盘</th><th>涨跌幅</th><th>评分</th><th>信号</th><th>EMA20</th><th>RSI</th><th>量比</th><th>日期</th></tr></thead><tbody id="tbody"><tr><td colspan="9" class="muted">点击开始扫描，选择股票查看K线</td></tr></tbody></table></div>
+<div id="errors" class="error"></div><div class="tablewrap"><table><thead><tr><th>股票代码/名称</th><th>最新收盘</th><th>涨跌幅</th><th>评分</th><th>信号</th><th>EMA20</th><th>RSI</th><th>量比</th><th>日期</th></tr></thead><tbody id="tbody"><tr><td colspan="9" class="muted">点击开始扫描，选择股票查看K线</td></tr></tbody></table></div>
 </section>
 <section class="panel"><h3 id="chartTitle">个股K线与趋势均线</h3><div class="muted">点击上方股票行加载日K线。均线仅供辅助判断，不构成投资建议。</div><div id="chart"></div><div id="reasons" class="muted"></div></section>
 <div class="footer">数据来源：AkShare公开行情接口。数据获取可能受上游限流或网络波动影响；信号为规则模型输出，不保证收益。A股交易还需考虑涨跌停、停牌、滑点及交易费用。</div>
@@ -45,13 +45,13 @@ async function scan(){
   document.getElementById("sells").textContent=latest.filter(x=>x.signal==="减仓/观望").length;
   document.getElementById("updated").textContent="更新于 "+j.updated_at;
   document.getElementById("tbody").innerHTML=latest.map(x=>'<tr class="row" onclick="loadChart(\''+x.code+'\')"><td>'+x.code+'</td><td>'+x.close+'</td><td class="'+(x.change_pct>=0?'buy':'sell')+'">'+x.change_pct+'%</td><td>'+x.score+'</td><td><span class="pill">'+x.signal+'</span></td><td>'+x.ema20+'</td><td>'+x.rsi+'</td><td>'+fmt(x.vol_ratio)+'</td><td>'+x.date+'</td></tr>').join("")||'<tr><td colspan="9">无成功结果</td></tr>';
-  document.getElementById("errors").textContent=(j.errors||[]).map(e=>e.code+": "+e.error).join("；");
+  document.getElementById("errors").textContent=(j.errors||[]).map(e=>e.code+" "+(e.name||"") + ": "+e.error).join("；");
   if(latest.length)loadChart(latest[0].code);
  }catch(e){document.getElementById("errors").textContent=e.message}
  finally{btn.disabled=false;btn.textContent="开始扫描"}
 }
 async function loadChart(code){
- document.getElementById("chartTitle").textContent=code+" 日K线";
+ const item=latest.find(x=>x.code===code);document.getElementById("chartTitle").textContent=code+" "+(item?.name||"")+" 日K线";
  document.getElementById("reasons").textContent="加载中…";
  try{
   const r=await fetch("/api/history/"+code);const j=await r.json();if(!r.ok)throw new Error(j.error||"K线加载失败");
