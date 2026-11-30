@@ -44,7 +44,7 @@ async function scan(){
   document.getElementById("waits").textContent=latest.filter(x=>x.signal==="等待回踩").length;
   document.getElementById("sells").textContent=latest.filter(x=>x.signal==="减仓/观望").length;
   document.getElementById("updated").textContent="更新于 "+j.updated_at;
-  document.getElementById("tbody").innerHTML=latest.map(x=>'<tr class="row" onclick="loadChart(\''+x.code+'\')"><td>'+x.code+'</td><td>'+x.close+'</td><td class="'+(x.change_pct>=0?'buy':'sell')+'">'+x.change_pct+'%</td><td>'+x.score+'</td><td><span class="pill">'+x.signal+'</span></td><td>'+x.ema20+'</td><td>'+x.rsi+'</td><td>'+fmt(x.vol_ratio)+'</td><td>'+x.date+'</td></tr>').join("")||'<tr><td colspan="9">无成功结果</td></tr>';
+  document.getElementById("tbody").innerHTML=latest.map(x=>'<tr class="row" onclick="loadChart(\''+x.code+'\')"><td><strong>'+x.code+'</strong><br><span class="muted">'+(x.name||"名称待补充")+'</span></td><td>'+x.close+'</td><td class="'+(x.change_pct>=0?'buy':'sell')+'">'+x.change_pct+'%</td><td>'+x.score+'</td><td><span class="pill">'+x.signal+'</span></td><td>'+x.ema20+'</td><td>'+x.rsi+'</td><td>'+fmt(x.vol_ratio)+'</td><td>'+x.date+'</td></tr>').join("")||'<tr><td colspan="9">无成功结果</td></tr>';
   document.getElementById("errors").textContent=(j.errors||[]).map(e=>e.code+" "+(e.name||"") + ": "+e.error).join("；");
   if(latest.length)loadChart(latest[0].code);
  }catch(e){document.getElementById("errors").textContent=e.message}
