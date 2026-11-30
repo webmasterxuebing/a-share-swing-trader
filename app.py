@@ -246,6 +246,37 @@ def calc_indicators(df):
     d["high20"] = d["high"].shift(1).rolling(20).max()
     return d
 
+
+def detect_swing_markers(df):
+    """Mark the first technical entry and the corresponding trend-exit bar for each swing."""
+    marks = []
+    in_swing = False
+    previous_buy_condition = False
+    for i, row in df.iterrows():
+        close = float(row.close)
+        ema20 = float(row.ema20)
+        distance = (close / ema20 - 1) * 100 if ema20 else 999
+        rsi = float(row.rsi)
+        buy_condition = (
+            close > ema20 and float(row.ema5) > float(row.ema10)
+            and float(row.macd) > 0 and 45 <= rsi <= 68
+            and 0 <= distance <= 5
+        )
+        # Only the first qualifying candle starts a swing; do not repeat BUY labels
+        # while the same uptrend remains active.
+        if buy_condition and not previous_buy_condition and not in_swing:
+            marks.append({"date": row.date.strftime("%Y-%m-%d"), "type": "buy",
+                          "label": "买", "price": round(float(row.low) * 0.985, 3),
+                          "reason": "站上EMA20、短均线转强、MACD为正且位置不过度偏离"})
+            in_swing = True
+        elif in_swing and close < ema20 and float(row.macd) < 0:
+            marks.append({"date": row.date.strftime("%Y-%m-%d"), "type": "sell",
+                          "label": "卖", "price": round(float(row.high) * 1.015, 3),
+                          "reason": "收盘跌破EMA20且MACD转弱，波段退出提示"})
+            in_swing = False
+        previous_buy_condition = buy_condition
+    return marks
+
 def score_market():
     return market_context()
 
@@ -376,14 +407,20 @@ def history(code):
         code = normalize_code(code)
         data = analyze(code)
         df = data.pop("history")
+        markers = detect_swing_markers(df)
+        marker_by_date = {m["date"]: m for m in markers}
         candles = []
         for _, r in df.iterrows():
-            candles.append({"date": r.date.strftime("%Y-%m-%d"), "open": round(float(r.open), 3),
-                            "high": round(float(r.high), 3), "low": round(float(r.low), 3),
-                            "close": round(float(r.close), 3), "ema5": round(float(r.ema5), 3),
-                            "ema10": round(float(r.ema10), 3), "ema20": round(float(r.ema20), 3),
-                            "ema60": round(float(r.ema60), 3), "volume": float(r.volume)})
-        return jsonify({"summary": {k:v for k,v in data.items() if k != "history"}, "candles": candles})
+            candle = {"date": r.date.strftime("%Y-%m-%d"), "open": round(float(r.open), 3),
+                      "high": round(float(r.high), 3), "low": round(float(r.low), 3),
+                      "close": round(float(r.close), 3), "ema5": round(float(r.ema5), 3),
+                      "ema10": round(float(r.ema10), 3), "ema20": round(float(r.ema20), 3),
+                      "ema60": round(float(r.ema60), 3), "volume": float(r.volume)}
+            if candle["date"] in marker_by_date:
+                candle["swing_signal"] = marker_by_date[candle["date"]]
+            candles.append(candle)
+        return jsonify({"summary": {k:v for k,v in data.items() if k != "history"},
+                        "candles": candles, "swing_markers": markers})
     except Exception as exc:
         return jsonify({"error": str(exc)}), 502
 
