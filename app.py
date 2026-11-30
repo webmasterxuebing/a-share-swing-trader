@@ -2,6 +2,7 @@ import os
 import time
 import threading
 import json
+from concurrent.futures import ThreadPoolExecutor
 import requests
 from datetime import datetime, timedelta
 from flask import Flask, jsonify, render_template, request
@@ -61,7 +62,7 @@ def get_tencent_history(code, days=260):
     headers = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/120 Safari/537.36",
                "Referer": "https://finance.qq.com/", "Accept": "application/json, text/javascript, */*; q=0.01",
                "Connection": "close"}
-    response = requests.get(url, params=params, headers=headers, timeout=(5, 15))
+    response = requests.get(url, params=params, headers=headers, timeout=(3, 6))
     response.raise_for_status()
     raw = response.text.strip()
     if "=" in raw and not raw.lstrip().startswith("{"):
@@ -94,7 +95,7 @@ def parse_rows(rows, days, source):
     df["source"] = source
     return df
 
-def get_history(code, days=260):
+def get_history(code, days=260, allow_fallback=True):
     key, now = ("stock", code, days), time.time()
     with CACHE_LOCK:
         item = CACHE.get(key)
@@ -108,6 +109,8 @@ def get_history(code, days=260):
         return df
     except Exception as exc:
         errors.append(f"腾讯：{exc}")
+    if not allow_fallback:
+        raise RuntimeError(f"腾讯行情暂不可用：{errors[-1] if errors else '未知错误'}")
     end = datetime.now().strftime("%Y%m%d")
     start = (datetime.now() - timedelta(days=max(days * 2, 400))).strftime("%Y%m%d")
     for adjust in ("qfq", ""):
@@ -142,7 +145,7 @@ def get_index_history(symbol, days=100):
         url = "https://web.ifzq.gtimg.cn/appstock/app/fqkline/get"
         r = requests.get(url, params={"param": f"{symbol},day,,,{days}"},
                          headers={"User-Agent":"Mozilla/5.0", "Referer":"https://finance.qq.com/"},
-                         timeout=(4, 10))
+                         timeout=(2, 3))
         r.raise_for_status()
         payload = r.text.strip()
         if "=" in payload and not payload.lstrip().startswith("{"):
@@ -151,19 +154,9 @@ def get_index_history(symbol, days=100):
         rows = node.get("day") or node.get("qfqday") or []
         df = parse_rows(rows, days, "腾讯指数")
     except Exception as exc:
-        errors.append(str(exc))
-        try:
-            raw = ak.stock_zh_index_daily_em(symbol=symbol)
-            raw = raw.rename(columns={"date":"date", "open":"open", "close":"close", "high":"high", "low":"low", "volume":"volume"})
-            df = raw.tail(days).copy()
-            df["date"] = pd.to_datetime(df["date"])
-            for c in ["open", "close", "high", "low", "volume"]:
-                df[c] = pd.to_numeric(df[c], errors="coerce")
-            df = df.dropna(subset=["date", "open", "close", "high", "low"]).reset_index(drop=True)
-            if len(df) < 30:
-                raise RuntimeError("指数历史数据不足")
-        except Exception as fallback:
-            raise RuntimeError("指数数据不可用：" + "；".join(errors + [str(fallback)]))
+        # Keep market-context lookup bounded; a slow third-party fallback must not
+        # hold the entire stock scan hostage.
+        raise RuntimeError(f"腾讯指数数据暂不可用：{exc}")
     with CONTEXT_LOCK:
         CONTEXT_CACHE[key] = {"time": now, "data": df.copy()}
     return df
@@ -180,23 +173,40 @@ def get_cached_context(key, loader):
     return value
 
 def market_context():
-    scores, returns = [], []
-    names = []
-    for symbol, name in MARKET_INDEXES.items():
-        try:
-            d = calc_indicators(get_index_history(symbol, 100))
-            x = d.iloc[-1]
-            s = (4 if x.close > x.ema20 else 0) + (3 if x.ema5 > x.ema20 else 0) + (3 if x.close > d.iloc[-6].close else 0)
-            scores.append(s)
-            returns.append(float(x.close / d.iloc[-6].close - 1) * 100)
-            names.append(name)
-        except Exception:
-            continue
+    cache_key = ("market-context",)
+    now = time.time()
+    with CONTEXT_LOCK:
+        cached = CONTEXT_CACHE.get(cache_key)
+        if cached and now - cached["time"] < 300:
+            return dict(cached["data"])
+
+    def load_one(item):
+        symbol, name = item
+        d = calc_indicators(get_index_history(symbol, 100))
+        x = d.iloc[-1]
+        score = (4 if x.close > x.ema20 else 0) + (3 if x.ema5 > x.ema20 else 0) + (3 if x.close > d.iloc[-6].close else 0)
+        ret = float(x.close / d.iloc[-6].close - 1) * 100
+        return name, score, ret
+
+    scores, returns, names = [], [], []
+    with ThreadPoolExecutor(max_workers=3) as pool:
+        futures = [pool.submit(load_one, item) for item in MARKET_INDEXES.items()]
+        for future in futures:
+            try:
+                name, score, ret = future.result(timeout=7)
+                names.append(name); scores.append(score); returns.append(ret)
+            except Exception:
+                continue
     if not scores:
-        return {"score": None, "state": "数据暂缺", "detail": "大盘指数数据暂不可用"}
-    score = round(float(np.mean(scores)))
-    state = "偏强" if score >= 7 else ("震荡" if score >= 4 else "偏弱")
-    return {"score": score, "state": state, "detail": "、".join(names), "return_5d": round(float(np.mean(returns)), 2)}
+        result = {"score": None, "state": "数据暂缺", "detail": "大盘指数数据暂不可用（不影响个股扫描）"}
+    else:
+        score = round(float(np.mean(scores)))
+        state = "偏强" if score >= 7 else ("震荡" if score >= 4 else "偏弱")
+        result = {"score": score, "state": state, "detail": "、".join(names),
+                  "return_5d": round(float(np.mean(returns)), 2)}
+    with CONTEXT_LOCK:
+        CONTEXT_CACHE[cache_key] = {"time": now, "data": dict(result)}
+    return result
 
 def get_stock_sector(code):
     def load():
@@ -303,11 +313,11 @@ def detect_swing_markers(df):
 def score_market():
     return market_context()
 
-def analyze(code):
-    df = calc_indicators(get_history(code))
+def analyze(code, market_data=None, include_sector=True, allow_history_fallback=True):
+    df = calc_indicators(get_history(code, allow_fallback=allow_history_fallback))
     x, p = df.iloc[-1], df.iloc[-2]
-    market = score_market()
-    sector_name = get_stock_sector(code)
+    market = market_data if market_data is not None else score_market()
+    sector_name = get_stock_sector(code) if include_sector else ""
     sector_score = None
     sector_state = "未获取"
     reasons = []
@@ -412,14 +422,21 @@ def scan():
     if len(codes) > 30:
         return jsonify({"error": "单次最多扫描30只股票"}), 400
     results, errors = [], []
+    # Fetch market context once; a missing index feed must not block stock scanning.
     market = market_context()
-    for code in codes:
-        try:
-            data = analyze(code)
-            data.pop("history", None)
-            results.append(data)
-        except Exception as exc:
-            errors.append({"code": code, "name": get_stock_name(code), "error": str(exc)})
+
+    def scan_one(code):
+        data = analyze(code, market_data=market, include_sector=False, allow_history_fallback=False)
+        data.pop("history", None)
+        return data
+
+    with ThreadPoolExecutor(max_workers=min(6, len(codes))) as pool:
+        future_map = {pool.submit(scan_one, code): code for code in codes}
+        for future, code in future_map.items():
+            try:
+                results.append(future.result(timeout=20))
+            except Exception as exc:
+                errors.append({"code": code, "name": get_stock_name(code), "error": str(exc)})
     results.sort(key=lambda z: z["score"], reverse=True)
     return jsonify({"results": results, "errors": errors, "market": market,
                     "updated_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S")})
