@@ -37,7 +37,8 @@ function fmt(v){return v===null||v===undefined?"—":v}
 function scoreCell(v,max){return v===null||v===undefined?"—":v+"/"+max}
 async function scan(){
  const btn=document.getElementById("scanBtn");btn.disabled=true;btn.textContent="扫描中…";
- document.getElementById("errors").textContent="正在并行扫描股票；若大盘接口暂不可用，会跳过大盘评分，不会卡住扫描。";\n document.getElementById("marketbar").innerHTML="市场环境：<strong>正在获取（不影响个股扫描）</strong>";
+ document.getElementById("errors").textContent="正在并行扫描股票；若大盘接口暂不可用，会跳过大盘评分，不会卡住扫描。";
+ document.getElementById("marketbar").innerHTML="市场环境：<strong>正在获取（不影响个股扫描）</strong>";
  const codes=document.getElementById("codes").value.split(/[，,\s]+/).filter(Boolean).join(",");
  try{
   const r=await fetch("/api/scan?codes="+encodeURIComponent(codes));const j=await r.json();
@@ -69,7 +70,8 @@ async function loadChart(code){
   Plotly.newPlot("chart",[candle,...lines,buyTrace,sellTrace],{paper_bgcolor:"#121d30",plot_bgcolor:"#121d30",font:{color:"#dce6f5"},xaxis:{rangeslider:{visible:false},gridcolor:"#26364e"},yaxis:{gridcolor:"#26364e"},legend:{orientation:"h"},margin:{l:55,r:20,t:15,b:40}},{responsive:true});
   const s=j.summary||{},parts=s.scores||{};
   const detail=Object.entries(parts).map(([k,v])=>k+" "+(v===null?"缺失":v)).join("｜");
-  const buyCount=buys.length,sellCount=sells.length;\n  const markerText="｜历史买点："+buyCount+" 个，历史卖点："+sellCount+" 个"+(marks.length?"（"+marks.map(m=>m.date+" "+m.label).join("、")+"）":"｜最近120根K线未触发波段条件");
+  const buyCount=buys.length,sellCount=sells.length;
+  const markerText="｜历史买点："+buyCount+" 个，历史卖点："+sellCount+" 个"+(marks.length?"（"+marks.map(m=>m.date+" "+m.label).join("、")+"）":"｜最近120根K线未触发波段条件");
   document.getElementById("reasons").textContent="综合评分 "+s.score+"｜"+s.signal+"｜"+detail+"｜行业："+(s.sector||"未知")+markerText+"｜"+(s.reasons||[]).join("；");
  }catch(e){document.getElementById("reasons").textContent=e.message}
 }
