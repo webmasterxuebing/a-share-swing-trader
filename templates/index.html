@@ -1,0 +1,66 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>A股波段狙击手</title>
+<script src="https://cdn.plot.ly/plotly-2.35.2.min.js"></script>
+<style>
+:root{color-scheme:dark;--bg:#0b1220;--panel:#121d30;--line:#26364e;--muted:#9aabc2;--text:#e8eef8;--green:#16c784;--red:#ea5455;--blue:#64a5ff}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--text);font:14px/1.5 Arial,"Microsoft Yahei",sans-serif}
+header{padding:22px 28px;border-bottom:1px solid var(--line);display:flex;justify-content:space-between;align-items:center;gap:16px;flex-wrap:wrap}
+h1{font-size:23px;margin:0}small,.muted{color:var(--muted)}main{max-width:1500px;margin:auto;padding:22px}
+.panel{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:18px;margin-bottom:18px}
+.controls{display:flex;gap:10px;flex-wrap:wrap}textarea,input,button{font:inherit;border-radius:8px;border:1px solid var(--line);padding:11px;background:#0c1728;color:var(--text)}
+textarea{width:min(680px,100%);height:76px;resize:vertical}button{background:#2463b5;border:0;cursor:pointer;font-weight:600;padding:11px 20px}button:disabled{opacity:.5;cursor:wait}
+.stats{display:grid;grid-template-columns:repeat(4,minmax(130px,1fr));gap:12px;margin:16px 0}.stat{background:#0c1728;border:1px solid var(--line);padding:14px;border-radius:10px}.stat b{display:block;font-size:23px;margin-top:5px}
+.tablewrap{overflow:auto}table{width:100%;border-collapse:collapse;min-width:800px}th,td{text-align:left;padding:12px;border-bottom:1px solid var(--line)}th{color:var(--muted);font-weight:500}.row{cursor:pointer}.row:hover{background:#1a2a42}.pill{padding:4px 8px;border-radius:20px;background:#26364e}.buy{color:var(--green)}.sell{color:var(--red)}#chart{height:520px}.error{color:#ff9d9d;margin:8px 0}.footer{color:var(--muted);font-size:12px;margin-top:18px}
+@media(max-width:700px){main{padding:12px}header{padding:16px}.stats{grid-template-columns:repeat(2,1fr)}#chart{height:420px}}
+</style>
+</head>
+<body>
+<header><div><h1>📈 A股波段狙击手</h1><small>3–20个交易日 · 趋势/动能/量价综合评分</small></div><div class="muted" id="updated">等待扫描</div></header>
+<main>
+<section class="panel">
+<h3>自选股批量扫描</h3><p class="muted">输入6位股票代码，以逗号或换行分隔；最多30只。默认示例可直接扫描。</p>
+<div class="controls"><textarea id="codes">{{ defaults }}</textarea><button id="scanBtn" onclick="scan()">开始扫描</button></div>
+<div class="stats"><div class="stat"><span class="muted">扫描成功</span><b id="count">0</b></div><div class="stat"><span class="muted">关注买入</span><b id="buys" class="buy">0</b></div><div class="stat"><span class="muted">等待回踩</span><b id="waits">0</b></div><div class="stat"><span class="muted">减仓/观望</span><b id="sells" class="sell">0</b></div></div>
+<div id="errors" class="error"></div><div class="tablewrap"><table><thead><tr><th>代码</th><th>最新收盘</th><th>涨跌幅</th><th>评分</th><th>信号</th><th>EMA20</th><th>RSI</th><th>量比</th><th>日期</th></tr></thead><tbody id="tbody"><tr><td colspan="9" class="muted">点击开始扫描，选择股票查看K线</td></tr></tbody></table></div>
+</section>
+<section class="panel"><h3 id="chartTitle">个股K线与趋势均线</h3><div class="muted">点击上方股票行加载日K线。均线仅供辅助判断，不构成投资建议。</div><div id="chart"></div><div id="reasons" class="muted"></div></section>
+<div class="footer">数据来源：AkShare公开行情接口。数据获取可能受上游限流或网络波动影响；信号为规则模型输出，不保证收益。A股交易还需考虑涨跌停、停牌、滑点及交易费用。</div>
+</main>
+<script>
+let latest=[];
+function fmt(v){return v===null||v===undefined?"—":v}
+async function scan(){
+ const btn=document.getElementById("scanBtn");btn.disabled=true;btn.textContent="扫描中…";
+ document.getElementById("errors").textContent="正在获取行情，请稍候…";
+ const codes=document.getElementById("codes").value.split(/[，,\s]+/).filter(Boolean).join(",");
+ try{
+  const r=await fetch("/api/scan?codes="+encodeURIComponent(codes));const j=await r.json();
+  if(!r.ok)throw new Error(j.error||"扫描失败");
+  latest=j.results||[];document.getElementById("count").textContent=latest.length;
+  document.getElementById("buys").textContent=latest.filter(x=>x.signal==="关注买入").length;
+  document.getElementById("waits").textContent=latest.filter(x=>x.signal==="等待回踩").length;
+  document.getElementById("sells").textContent=latest.filter(x=>x.signal==="减仓/观望").length;
+  document.getElementById("updated").textContent="更新于 "+j.updated_at;
+  document.getElementById("tbody").innerHTML=latest.map(x=>'<tr class="row" onclick="loadChart(\''+x.code+'\')"><td>'+x.code+'</td><td>'+x.close+'</td><td class="'+(x.change_pct>=0?'buy':'sell')+'">'+x.change_pct+'%</td><td>'+x.score+'</td><td><span class="pill">'+x.signal+'</span></td><td>'+x.ema20+'</td><td>'+x.rsi+'</td><td>'+fmt(x.vol_ratio)+'</td><td>'+x.date+'</td></tr>').join("")||'<tr><td colspan="9">无成功结果</td></tr>';
+  document.getElementById("errors").textContent=(j.errors||[]).map(e=>e.code+": "+e.error).join("；");
+  if(latest.length)loadChart(latest[0].code);
+ }catch(e){document.getElementById("errors").textContent=e.message}
+ finally{btn.disabled=false;btn.textContent="开始扫描"}
+}
+async function loadChart(code){
+ document.getElementById("chartTitle").textContent=code+" 日K线";
+ document.getElementById("reasons").textContent="加载中…";
+ try{
+  const r=await fetch("/api/history/"+code);const j=await r.json();if(!r.ok)throw new Error(j.error||"K线加载失败");
+  const c=j.candles,x=c.map(v=>v.date);
+  const candle={x,open:c.map(v=>v.open),high:c.map(v=>v.high),low:c.map(v=>v.low),close:c.map(v=>v.close),type:"candlestick",name:"日K"};
+  const lines=[5,10,20,60].map(n=>({x,y:c.map(v=>v["ema"+n]),type:"scatter",mode:"lines",name:"EMA"+n,line:{width:1.2}}));
+  Plotly.newPlot("chart",[candle,...lines],{paper_bgcolor:"#121d30",plot_bgcolor:"#121d30",font:{color:"#dce6f5"},xaxis:{rangeslider:{visible:false},gridcolor:"#26364e"},yaxis:{gridcolor:"#26364e"},legend:{orientation:"h"},margin:{l:55,r:20,t:15,b:40}},{responsive:true});
+  document.getElementById("reasons").textContent="综合评分 "+j.summary.score+"｜"+j.summary.signal+"｜"+(j.summary.reasons||[]).join("；");
+ }catch(e){document.getElementById("reasons").textContent=e.message}
+}
+</script>
+</body></html>
