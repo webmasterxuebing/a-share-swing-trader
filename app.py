@@ -16,6 +16,15 @@ CACHE_SECONDS = 300
 
 DEFAULT_CODES = ["600519", "000858", "300750", "002594", "601318", "600036", "000333", "002415"]
 
+STOCK_NAMES = {
+    "600519": "贵州茅台", "000858": "五粮液", "300750": "宁德时代",
+    "002594": "比亚迪", "601318": "中国平安", "600036": "招商银行",
+    "000333": "美的集团", "002415": "海康威视"
+}
+
+def get_stock_name(code):
+    return STOCK_NAMES.get(code, "名称待补充")
+
 def normalize_code(code):
     code = str(code).strip().replace(".", "")
     if len(code) != 6 or not code.isdigit():
@@ -177,7 +186,7 @@ def analyze(code):
     prev_close = float(p.close)
     change_pct = (float(x.close) / prev_close - 1) * 100 if prev_close else 0
     return {
-        "code": code, "date": x.date.strftime("%Y-%m-%d"), "close": round(float(x.close),2),
+        "code": code, "name": get_stock_name(code), "date": x.date.strftime("%Y-%m-%d"), "close": round(float(x.close),2),
         "change_pct": round(change_pct,2), "score": score, "signal": signal,
         "ema20": round(float(x.ema20),2), "ema60": round(float(x.ema60),2),
         "rsi": round(float(x.rsi),1), "vol_ratio": round(float(x.vol_ratio),2) if pd.notna(x.vol_ratio) else None,
@@ -215,7 +224,7 @@ def scan():
             data.pop("history", None)
             results.append(data)
         except Exception as exc:
-            errors.append({"code":code,"error":str(exc)})
+            errors.append({"code":code,"name":get_stock_name(code),"error":str(exc)})
     results.sort(key=lambda z:z["score"], reverse=True)
     return jsonify({"results":results,"errors":errors,"updated_at":datetime.now().strftime("%Y-%m-%d %H:%M:%S")})
 
