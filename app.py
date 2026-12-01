@@ -108,6 +108,32 @@ def parse_rows(rows, days, source):
     df["source"] = source
     return df
 
+def get_eastmoney_history(code, days=260, adjust="qfq"):
+    """Fetch adjusted daily stock bars directly from Eastmoney as an independent fallback."""
+    secid = ("1." if code.startswith(("6", "9")) else "0.") + code
+    url = "https://push2his.eastmoney.com/api/qt/stock/kline/get"
+    params = {
+        "secid": secid, "klt": "101", "fqt": "1" if adjust == "qfq" else "0",
+        "lmt": str(max(days, 120)), "end": "20500101",
+        "fields1": "f1,f2,f3,f4,f5,f6",
+        "fields2": "f51,f52,f53,f54,f55,f56,f57,f58,f59,f60,f61"
+    }
+    headers = {
+        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/120 Safari/537.36",
+        "Referer": "https://quote.eastmoney.com/",
+        "Accept": "application/json,text/plain,*/*",
+        "Connection": "close"
+    }
+    response = requests.get(url, params=params, headers=headers, timeout=(4, 12))
+    response.raise_for_status()
+    payload = response.json()
+    data = payload.get("data") or {}
+    rows = [line.split(",") for line in (data.get("klines") or [])]
+    if not rows:
+        raise RuntimeError("东方财富未返回日K线")
+    return parse_rows(rows, days, "东方财富历史K线")
+
+
 def get_history(code, days=260, allow_fallback=True):
     key, now = ("stock", code, days), time.time()
     with CACHE_LOCK:
@@ -124,6 +150,18 @@ def get_history(code, days=260, allow_fallback=True):
         errors.append(f"腾讯：{exc}")
     if not allow_fallback:
         raise RuntimeError(f"腾讯行情暂不可用：{errors[-1] if errors else '未知错误'}")
+
+    # Try Eastmoney's direct historical-K-line API before AkShare, whose
+    # upstream providers may be unreachable from the hosting environment.
+    for adjust in ("qfq", ""):
+        try:
+            df = get_eastmoney_history(code, days, adjust=adjust)
+            with CACHE_LOCK:
+                CACHE[key] = {"time": now, "data": df.copy()}
+            return df
+        except Exception as exc:
+            errors.append(f"东方财富({adjust or '不复权'})：{exc}")
+
     end = datetime.now().strftime("%Y%m%d")
     start = (datetime.now() - timedelta(days=max(days * 2, 400))).strftime("%Y%m%d")
     for adjust in ("qfq", ""):
