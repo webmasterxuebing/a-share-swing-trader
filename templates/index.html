@@ -85,7 +85,8 @@ async function loadChart(code){
    const buy=buys.find(m=>String(m.date)===date),sell=sells.find(m=>String(m.date)===date);
    const marker=buy?"｜波段买点："+(buy.reason||"触发买入条件")+"｜评分："+fmt(buy.score):sell?"｜波段卖点："+(sell.reason||"触发卖出条件"):"｜当日无波段买卖标记";
    document.getElementById("chartPinnedInfo").innerHTML="<strong>已锁定："+date+"</strong>　开 "+fmtNum(bar.open)+"　高 "+fmtNum(bar.high)+"　低 "+fmtNum(bar.low)+"　收 "+fmtNum(bar.close)+"　｜EMA5 "+fmtNum(bar.ema5)+"　EMA10 "+fmtNum(bar.ema10)+"　EMA20 "+fmtNum(bar.ema20)+"　EMA60 "+fmtNum(bar.ema60)+marker;
-   Plotly.relayout(chartEl,{shapes:[{type:"line",xref:"x",yref:"paper",x0:date,x1:date,y0:0,y1:1,line:{color:"#f3c969",width:1.5,dash:"dash"}}]});
+   const tipText=date+"<br>开："+fmtNum(bar.open)+"　高："+fmtNum(bar.high)+"<br>低："+fmtNum(bar.low)+"　收："+fmtNum(bar.close)+(buy?"<br>波段买点":"")+(sell?"<br>波段卖点":"");
+   Plotly.relayout(chartEl,{hovermode:false,shapes:[{type:"line",xref:"x",yref:"paper",x0:date,x1:date,y0:0,y1:1,line:{color:"#f3c969",width:1.5,dash:"dash"}}],annotations:[{xref:"x",yref:"y",x:date,y:bar.high,text:tipText,showarrow:true,arrowhead:2,ax:65,ay:-55,bgcolor:"#17263b",bordercolor:"#f3c969",borderwidth:1,borderpad:7,font:{color:"#ffffff",size:12},align:"left"}]});
   });
   const avg=tradeStats.average_return_pct;
   document.getElementById("tradeStats").innerHTML="历史已完成回转：<strong>"+(tradeStats.completed_count||0)+" 笔</strong>　平均收益率：<strong class='"+(avg===null?"":avg>=0?"buy":"sell")+"'>"+(avg===null?"暂无":(avg>0?"+":"")+avg+"%")+"</strong>　<span>按买卖日收盘价计算，未扣佣金及税费</span>";
