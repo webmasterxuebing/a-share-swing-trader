@@ -321,53 +321,80 @@ def calc_indicators(df):
 
 
 def detect_swing_markers(df):
-    """Detect swing entries/exits over the full available history, then let the API clip to visible candles."""
+    """
+    Historical K-line markers use the same four stock-only dimensions available
+    on each historical candle: trend(25), volume/price(20), entry position(15),
+    and risk(10). Normalize the available 70 points to 100. Market and sector
+    history are intentionally excluded rather than pretending today's context
+    was known on every historical date.
+    """
     marks = []
     in_swing = False
-    for i in range(len(df)):
-        row = df.iloc[i]
-        prev = df.iloc[i - 1] if i > 0 else None
-        close = float(row.close)
-        ema5, ema10, ema20 = float(row.ema5), float(row.ema10), float(row.ema20)
-        macd = float(row.macd)
+    for i in range(1, len(df)):
+        row, prev = df.iloc[i], df.iloc[i - 1]
+        close, prev_close = float(row.close), float(prev.close)
+        ema5, ema10, ema20, ema60 = map(float, (row.ema5, row.ema10, row.ema20, row.ema60))
+        macd, dif, dea = float(row.macd), float(row.dif), float(row.dea)
         rsi = float(row.rsi)
+        vr = float(row.vol_ratio) if pd.notna(row.vol_ratio) else 0.0
+
+        # Trend: 25 points, consistent with the live stock-trend dimension.
+        trend = (10 if ema5 > ema10 > ema20 else (5 if ema5 > ema10 else 0))
+        trend += 7 if close > ema20 else 0
+        trend += 5 if close > ema60 else 0
+        trend += 3 if macd > 0 and dif > dea else 0
+
+        # Volume/price: 20 points.
+        volume = (8 if 1.2 <= vr <= 2.5 else (5 if vr > 2.5 else (3 if 0.8 <= vr < 1.2 else 0)))
+        volume += 5 if close > float(row.open) else 0
+        volume += 3 if close > prev_close else 0
+        volume += 4 if close > prev_close and vr >= 1.0 else 0
+        volume = min(20, volume)
+
+        # Entry position: 15 points.
         distance = (close / ema20 - 1) * 100 if ema20 else 999
-        prev_macd = float(prev.macd) if prev is not None else macd
-        prev_close = float(prev.close) if prev is not None else close
-        prev_ema20 = float(prev.ema20) if prev is not None else ema20
-        prev_ema5 = float(prev.ema5) if prev is not None else ema5
-        prev_ema10 = float(prev.ema10) if prev is not None else ema10
+        entry = (8 if 0 <= distance <= 3 else (5 if 3 < distance <= 5 else (2 if 5 < distance <= 8 else 0)))
+        entry += 3 if close > ema20 else 0
+        entry += 4 if 45 <= rsi <= 65 else (2 if 40 <= rsi < 45 else 0)
 
-        # Entry: accept either a fresh reclaim of EMA20 or an established healthy uptrend.
-        # This is intentionally less restrictive than the real-time six-dimension score.
-        trend_up = close > ema20 and ema5 > ema10 and (macd > 0 or macd > prev_macd)
-        buy_cross = prev is not None and prev_close <= prev_ema20 and close > ema20 and ema5 > ema10
-        buy_condition = trend_up and 38 <= rsi <= 78 and distance <= 8
+        # Risk control: 10 points.
+        atr = float(row.atr) if pd.notna(row.atr) else max(close * 0.02, 0.01)
+        atr_pct = atr / close * 100 if close else 99
+        risk = (3 if 45 <= rsi <= 68 else (1 if 35 <= rsi < 45 else 0))
+        risk += 3 if atr_pct < 3 else (1 if atr_pct < 5 else 0)
+        risk += 2 if close > ema60 else 0
+        risk += 2 if abs((close / prev_close - 1) * 100) < 7 else 0
 
-        # Exit after the active swing loses its medium-term trend, with momentum confirmation.
+        technical_score = int(round((trend + volume + entry + risk) / 70 * 100))
+        buy_condition = technical_score >= 70
         sell_condition = (
             close < ema20 and (ema5 < ema10 or macd < 0)
         ) or (
-            close < ema10 and ema5 < ema10 and macd < 0 and macd < prev_macd
+            close < ema10 and ema5 < ema10 and macd < 0 and macd < float(prev.macd)
         )
 
         if not in_swing and buy_condition:
-            reason = ("收盘重新站上EMA20且短均线转强" if buy_cross
-                      else "处于EMA20上方，短均线与MACD显示波段转强")
-            atr = float(row.atr) if pd.notna(row.atr) else max(close * 0.02, 0.01)
+            reasons = []
+            if trend >= 18: reasons.append("中短期趋势偏强")
+            if volume >= 12: reasons.append("量价配合")
+            if 0 <= distance <= 5: reasons.append("价格靠近EMA20")
+            if risk >= 6: reasons.append("波动风险相对可控")
             marks.append({
                 "date": pd.to_datetime(row.date).strftime("%Y-%m-%d"),
                 "type": "buy", "label": "买",
                 "price": round(float(row.low) - atr * 0.25, 3),
-                "reason": reason
+                "close": round(close, 3),
+                "score": technical_score,
+                "reason": "个股技术评分达到70分：" + ("、".join(reasons) if reasons else "趋势、量价、位置及风控综合达标")
             })
             in_swing = True
         elif in_swing and sell_condition:
-            atr = float(row.atr) if pd.notna(row.atr) else max(close * 0.02, 0.01)
             marks.append({
                 "date": pd.to_datetime(row.date).strftime("%Y-%m-%d"),
                 "type": "sell", "label": "卖",
                 "price": round(float(row.high) + atr * 0.25, 3),
+                "close": round(close, 3),
+                "score": technical_score,
                 "reason": "跌破中期均线且短线趋势/动能转弱，波段退出提示"
             })
             in_swing = False
