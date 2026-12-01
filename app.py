@@ -614,7 +614,7 @@ def scan():
                 errors.append({"code": code, "name": STOCK_NAMES.get(code, "名称待获取"), "error": str(exc)})
     results.sort(key=lambda z: z["score"], reverse=True)
     return jsonify({"results": results, "errors": errors, "market": market,
-                    "updated_at": datetime.now().strftime("%Y年%m月%d日 %H:%M:%S")})
+                    "updated_at": datetime.now().strftime("%y年%m月%d日 %H:%M:%S")})
 
 @app.get("/api/history/<code>")
 def history(code):
