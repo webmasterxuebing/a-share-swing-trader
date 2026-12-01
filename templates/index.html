@@ -73,8 +73,11 @@ async function loadChart(code){
   const s=j.summary||{},parts=s.scores||{};
   const detail=Object.entries(parts).map(([k,v])=>k+" "+(v===null?"缺失":v)).join("｜");
   const buyCount=buys.length,sellCount=sells.length;
-  const markerText="｜历史买点："+buyCount+" 个，历史卖点："+sellCount+" 个"+(marks.length?"（"+marks.map(m=>m.date+" "+m.label).join("、")+"）":"｜最近120根K线未触发波段条件");
-  document.getElementById("reasons").textContent="综合评分 "+s.score+"｜"+s.signal+"｜"+detail+"｜行业："+(s.sector||"未知")+markerText+"｜"+(s.reasons||[]).join("；");
+  const firstBuy=buys.length?buys[0]:null;
+  const latestBuy=buys.length?buys[buys.length-1]:null;
+  const markerText="｜历史买点："+buyCount+" 个，历史卖点："+sellCount+" 个"+(firstBuy?"｜首次买入信号："+firstBuy.date+"，参考收盘价："+firstBuy.close+"，技术评分："+firstBuy.score:"｜最近120根K线未触发70分技术买入条件")+(latestBuy&&latestBuy!==firstBuy?"｜最近买点："+latestBuy.date+"，参考收盘价："+latestBuy.close:"");
+  const markerNote="｜说明：历史K线买点按个股技术评分（趋势、量价、买入位置、风控）折算，不含当日大盘和板块历史评分";
+  document.getElementById("reasons").textContent="综合评分 "+s.score+"｜"+s.signal+"｜"+detail+"｜行业："+(s.sector||"未知")+markerText+markerNote+"｜"+(s.reasons||[]).join("；");
  }catch(e){document.getElementById("reasons").textContent=e.message}
 }
 </script>
