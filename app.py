@@ -9,6 +9,7 @@ from flask import Flask, jsonify, render_template, request
 import pandas as pd
 import numpy as np
 import akshare as ak
+from zoneinfo import ZoneInfo
 
 app = Flask(__name__)
 CACHE, CACHE_LOCK, CACHE_SECONDS = {}, threading.Lock(), 300
@@ -93,7 +94,8 @@ def parse_rows(rows, days, source):
                 volume = float(str(row[5]).replace(",", "")) if len(row) > 5 else 0.0
             except (TypeError, ValueError):
                 volume = 0.0
-            if pd.isna(date) or min(op, close, high, low) <= 0 or volume < 0:
+            if (pd.isna(date) or not all(np.isfinite(v) for v in (op, close, high, low, volume))
+                    or min(op, close, high, low) <= 0 or volume < 0):
                 continue
             # Reject malformed bars rather than letting bad OHLC data distort ATR,
             # breakout levels and the simulated stop/entry prices.
@@ -282,7 +284,7 @@ def market_context(force=False):
 
     def load_one(item):
         symbol, name = item
-        d = calc_indicators(get_index_history(symbol, 100))
+        d = calc_indicators(confirmed_daily_bars(get_index_history(symbol, 100)))
         x = d.iloc[-1]
         score = (4 if x.close > x.ema20 else 0) + (3 if x.ema5 > x.ema20 else 0) + (3 if x.close > d.iloc[-6].close else 0)
         ret = float(x.close / d.iloc[-6].close - 1) * 100
@@ -344,23 +346,64 @@ def get_sector_history(sector):
         return d
     return get_cached_context(("sector-history-v2", sector), load)
 
+def confirmed_daily_bars(df):
+    """Ignore today's unfinished daily candle during China A-share trading hours."""
+    if df is None or df.empty or "date" not in df.columns:
+        return df
+    now = datetime.now(ZoneInfo("Asia/Shanghai"))
+    minute_of_day = now.hour * 60 + now.minute
+    if now.weekday() < 5 and 9 * 60 + 30 <= minute_of_day < 15 * 60 + 10:
+        dates = pd.to_datetime(df["date"], errors="coerce").dt.date
+        completed = df.loc[dates < now.date()].copy()
+        if len(completed) >= 70:
+            return completed.reset_index(drop=True)
+    return df.copy()
+
+
 def calc_indicators(df):
+    """Calculate stable daily indicators used by both live scans and historical signals."""
     d = df.copy()
     for n in [5, 10, 20, 60]:
         d[f"ema{n}"] = d["close"].ewm(span=n, adjust=False).mean()
+    d["ema20_slope"] = (d["ema20"] / d["ema20"].shift(5) - 1) * 100
+    d["ema60_slope"] = (d["ema60"] / d["ema60"].shift(10) - 1) * 100
+
     d["dif"] = d["close"].ewm(span=12, adjust=False).mean() - d["close"].ewm(span=26, adjust=False).mean()
     d["dea"] = d["dif"].ewm(span=9, adjust=False).mean()
     d["macd"] = (d["dif"] - d["dea"]) * 2
+
     delta = d["close"].diff()
-    gain, loss = delta.clip(lower=0).rolling(14).mean(), (-delta.clip(upper=0)).rolling(14).mean()
-    rs = gain / loss.replace(0, np.nan)
-    d["rsi"] = (100 - 100 / (1 + rs)).fillna(50)
+    avg_gain = delta.clip(lower=0).ewm(alpha=1/14, adjust=False, min_periods=14).mean()
+    avg_loss = (-delta.clip(upper=0)).ewm(alpha=1/14, adjust=False, min_periods=14).mean()
+    rs = avg_gain / avg_loss.replace(0, np.nan)
+    rsi = 100 - 100 / (1 + rs)
+    rsi = rsi.mask((avg_loss == 0) & (avg_gain > 0), 100)
+    rsi = rsi.mask((avg_gain == 0) & (avg_loss > 0), 0)
+    d["rsi"] = rsi.fillna(50)
+
     prev = d["close"].shift(1)
-    tr = pd.concat([(d["high"]-d["low"]), (d["high"]-prev).abs(), (d["low"]-prev).abs()], axis=1).max(axis=1)
-    d["atr"] = tr.rolling(14).mean()
+    tr = pd.concat([(d["high"] - d["low"]), (d["high"] - prev).abs(),
+                    (d["low"] - prev).abs()], axis=1).max(axis=1)
+    d["atr"] = tr.ewm(alpha=1/14, adjust=False, min_periods=14).mean()
+
+    up_move = d["high"].diff()
+    down_move = -d["low"].diff()
+    plus_dm = pd.Series(np.where((up_move > down_move) & (up_move > 0), up_move, 0.0), index=d.index)
+    minus_dm = pd.Series(np.where((down_move > up_move) & (down_move > 0), down_move, 0.0), index=d.index)
+    plus_di = 100 * plus_dm.ewm(alpha=1/14, adjust=False, min_periods=14).mean() / d["atr"].replace(0, np.nan)
+    minus_di = 100 * minus_dm.ewm(alpha=1/14, adjust=False, min_periods=14).mean() / d["atr"].replace(0, np.nan)
+    dx = 100 * (plus_di - minus_di).abs() / (plus_di + minus_di).replace(0, np.nan)
+    d["adx"] = dx.ewm(alpha=1/14, adjust=False, min_periods=14).mean().fillna(0)
+    d["plus_di"] = plus_di.fillna(0)
+    d["minus_di"] = minus_di.fillna(0)
+
     d["vol_ma20"] = d["volume"].rolling(20).mean()
     d["vol_ratio"] = d["volume"] / d["vol_ma20"].replace(0, np.nan)
     d["high20"] = d["high"].shift(1).rolling(20).max()
+    bar_range = (d["high"] - d["low"]).replace(0, np.nan)
+    d["close_position"] = ((d["close"] - d["low"]) / bar_range).clip(0, 1).fillna(0.5)
+    d["change_pct"] = (d["close"] / prev - 1) * 100
+    d["gap_pct"] = (d["open"] / prev - 1) * 100
     return d
 
 
@@ -492,7 +535,7 @@ def historical_context_by_date(sector_name=""):
     market_parts = {}
     for symbol in MARKET_INDEXES:
         try:
-            idx = calc_indicators(get_index_history(symbol, 260))
+            idx = calc_indicators(confirmed_daily_bars(get_index_history(symbol, 260)))
             for i in range(5, len(idx)):
                 row, prev5 = idx.iloc[i], idx.iloc[i-5]
                 date = pd.to_datetime(row.date).strftime("%Y-%m-%d")
@@ -510,7 +553,7 @@ def historical_context_by_date(sector_name=""):
     sector_by_date = {}
     if sector_name and "（板块行情暂缺）" not in sector_name:
         try:
-            sd = calc_indicators(get_sector_history(sector_name))
+            sd = calc_indicators(confirmed_daily_bars(get_sector_history(sector_name)))
             for i in range(5, len(sd)):
                 row, prev5 = sd.iloc[i], sd.iloc[i-5]
                 date = pd.to_datetime(row.date).strftime("%Y-%m-%d")
@@ -654,7 +697,7 @@ def score_market():
     return market_context()
 
 def analyze(code, market_data=None, include_sector=True, allow_history_fallback=True):
-    df = calc_indicators(get_history(code, allow_fallback=allow_history_fallback))
+    df = calc_indicators(confirmed_daily_bars(get_history(code, allow_fallback=allow_history_fallback)))
     x, p = df.iloc[-1], df.iloc[-2]
     market = market_data if market_data is not None else score_market()
     sector_name = get_stock_sector(code) if include_sector else ""
@@ -756,7 +799,7 @@ def history(code):
         data.pop("history")
         # Detect signals over the full 260-bar history so the first visible candle
         # is not incorrectly treated as the beginning of a swing.
-        full_df = calc_indicators(get_history(code, 260))
+        full_df = calc_indicators(confirmed_daily_bars(get_history(code, 260)))
         markers_all = detect_swing_markers(
             full_df, code, get_stock_sector(code),
             {"score": data.get("market_score")},
