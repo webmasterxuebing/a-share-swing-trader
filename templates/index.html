@@ -15,6 +15,7 @@ textarea{width:min(680px,100%);height:76px;resize:vertical}button{background:#24
 .stats{display:grid;grid-template-columns:repeat(4,minmax(130px,1fr));gap:12px;margin:16px 0}.stat{background:#0c1728;border:1px solid var(--line);padding:14px;border-radius:10px}.stat b{display:block;font-size:23px;margin-top:5px}
 .marketbar{display:flex;gap:12px;flex-wrap:wrap;align-items:center;background:#0c1728;border:1px solid var(--line);padding:12px 14px;border-radius:9px;margin-top:14px}.marketbar strong{color:var(--blue)}
 .tablewrap{overflow:auto}table{width:100%;border-collapse:collapse;min-width:1050px}th,td{text-align:left;padding:11px;border-bottom:1px solid var(--line);white-space:nowrap}th{color:var(--muted);font-weight:500}.row{cursor:pointer}.row:hover{background:#1a2a42}.pill{padding:4px 8px;border-radius:20px;background:#26364e}.buy{color:var(--green)}.sell{color:var(--red)}#chart{height:520px}.error{color:#ff9d9d;margin:8px 0}.footer{color:var(--muted);font-size:12px;margin-top:18px}.score{font-weight:700;color:#f3c969}
+.trade-stats{display:flex;gap:18px;flex-wrap:wrap;padding:12px 0;color:var(--muted)}.trade-stats strong{font-size:18px;color:var(--text)}.trade-table{min-width:650px}.trade-table .positive{color:var(--green);font-weight:700}.trade-table .negative{color:var(--red);font-weight:700}
 @media(max-width:700px){main{padding:12px}header{padding:16px}.stats{grid-template-columns:repeat(2,1fr)}#chart{height:420px}}
 </style>
 </head>
@@ -28,7 +29,10 @@ textarea{width:min(680px,100%);height:76px;resize:vertical}button{background:#24
 <div class="stats"><div class="stat"><span class="muted">扫描成功</span><b id="count">0</b></div><div class="stat"><span class="muted">强势关注/关注买入</span><b id="buys" class="buy">0</b></div><div class="stat"><span class="muted">等待回踩</span><b id="waits">0</b></div><div class="stat"><span class="muted">观望/暂不介入</span><b id="sells" class="sell">0</b></div></div>
 <div id="errors" class="error"></div><div class="tablewrap"><table><thead><tr><th>代码</th><th>股票名称</th><th>所属行业</th><th>最新收盘</th><th>涨跌幅</th><th>综合评分</th><th>信号</th><th>大盘</th><th>板块</th><th>EMA20</th><th>RSI</th><th>量比</th><th>日期</th></tr></thead><tbody id="tbody"><tr><td colspan="13" class="muted">点击开始扫描，选择股票查看K线</td></tr></tbody></table></div>
 </section>
-<section class="panel"><h3 id="chartTitle">个股K线与趋势均线</h3><div class="muted">点击上方股票行加载日K线。综合评分会显示各维度得分及缺失数据提示。</div><div id="chart"></div><div id="reasons" class="muted"></div></section>
+<section class="panel"><h3 id="chartTitle">个股K线与趋势均线</h3><div class="muted">点击上方股票行加载日K线。综合评分会显示各维度得分及缺失数据提示。</div><div id="chart"></div>
+<div id="tradeStats" class="trade-stats">历史已完成回转：<strong>—</strong>　平均收益率：<strong>—</strong></div>
+<div class="tablewrap"><table class="trade-table"><thead><tr><th>买入日期</th><th>买入参考价</th><th>卖出日期</th><th>卖出参考价</th><th>本次收益率</th></tr></thead><tbody id="tradeBody"><tr><td colspan="5" class="muted">选择股票后显示历史买卖配对收益</td></tr></tbody></table></div>
+<div id="reasons" class="muted"></div></section>
 <div class="footer">评分说明：大盘10分、板块20分、趋势25分、量价20分、买入位置15分、风险控制10分。大盘或板块数据暂缺时，系统按可用维度折算，并在个股详情中标明，不将缺失数据直接当作弱势。数据为公开日线数据，存在延迟、接口限流及数据差异；模型信号不保证收益，不构成投资建议。</div>
 </main>
 <script>
@@ -67,9 +71,14 @@ async function loadChart(code){
   const lines=[5,10,20,60].map(n=>({x,y:c.map(v=>v["ema"+n]),type:"scatter",mode:"lines",name:"EMA"+n,line:{width:1.2}}));
   const marks=j.swing_markers||[];
   const buys=marks.filter(m=>m.type==="buy"),sells=marks.filter(m=>m.type==="sell");
-  const buyTrace={x:buys.map(m=>m.date),y:buys.map(m=>m.price),text:buys.map(m=>"买"),customdata:buys.map(m=>m.reason),type:"scatter",mode:"markers+text",name:"波段买点",textposition:"bottom center",textfont:{color:"#16c784",size:13},marker:{symbol:"triangle-up",size:13,color:"#16c784",line:{width:1,color:"#ffffff"}},hovertemplate:"%{x}<br>波段买点：%{customdata}<extra></extra>"};
-  const sellTrace={x:sells.map(m=>m.date),y:sells.map(m=>m.price),text:sells.map(m=>"卖"),customdata:sells.map(m=>m.reason),type:"scatter",mode:"markers+text",name:"波段卖点",textposition:"top center",textfont:{color:"#ea5455",size:13},marker:{symbol:"triangle-down",size:13,color:"#ea5455",line:{width:1,color:"#ffffff"}},hovertemplate:"%{x}<br>波段卖点：%{customdata}<extra></extra>"};
+  const trades=j.swing_trades||[],tradeStats=j.trade_stats||{};
+  const tradeBySellDate=Object.fromEntries(trades.map(t=>[t.sell_date,t]));
+  const buyTrace={x:buys.map(m=>m.date),y:buys.map(m=>m.price),text:buys.map(m=>"买"),customdata:buys.map(m=>m.reason+"；参考收盘价："+m.close),type:"scatter",mode:"markers+text",name:"波段买点",textposition:"bottom center",textfont:{color:"#16c784",size:13},marker:{symbol:"triangle-up",size:13,color:"#16c784",line:{width:1,color:"#ffffff"}},hovertemplate:"%{x}<br>波段买点：%{customdata}<extra></extra>"};
+  const sellTrace={x:sells.map(m=>m.date),y:sells.map(m=>m.price),text:sells.map(m=>"卖"),customdata:sells.map(m=>{const t=tradeBySellDate[m.date];return m.reason+"；参考收盘价："+m.close+(t?"；本次配对收益率："+(t.return_pct>0?"+":"")+t.return_pct+"%":"；未找到图表范围内的配对买点")}),type:"scatter",mode:"markers+text",name:"波段卖点",textposition:"top center",textfont:{color:"#ea5455",size:13},marker:{symbol:"triangle-down",size:13,color:"#ea5455",line:{width:1,color:"#ffffff"}},hovertemplate:"%{x}<br>波段卖点：%{customdata}<extra></extra>"};
   Plotly.newPlot("chart",[candle,...lines,buyTrace,sellTrace],{paper_bgcolor:"#121d30",plot_bgcolor:"#121d30",font:{color:"#dce6f5"},xaxis:{rangeslider:{visible:false},gridcolor:"#26364e"},yaxis:{gridcolor:"#26364e"},legend:{orientation:"h"},margin:{l:55,r:20,t:15,b:40}},{responsive:true});
+  const avg=tradeStats.average_return_pct;
+  document.getElementById("tradeStats").innerHTML="历史已完成回转：<strong>"+(tradeStats.completed_count||0)+" 笔</strong>　平均收益率：<strong class='"+(avg===null?"":avg>=0?"buy":"sell")+"'>"+(avg===null?"暂无":(avg>0?"+":"")+avg+"%")+"</strong>　<span>按买卖日收盘价计算，未扣佣金及税费</span>";
+  document.getElementById("tradeBody").innerHTML=trades.length?trades.map(t=>'<tr><td>'+t.buy_date+'</td><td>'+t.buy_price+'</td><td>'+t.sell_date+'</td><td>'+t.sell_price+'</td><td class="'+(t.return_pct>=0?"positive":"negative")+'">'+(t.return_pct>0?"+":"")+t.return_pct+'%</td></tr>').join(""):'<tr><td colspan="5" class="muted">当前显示区间暂无已完成的买入→卖出配对；未卖出的买点不计入平均收益率</td></tr>';
   const s=j.summary||{},parts=s.scores||{};
   const detail=Object.entries(parts).map(([k,v])=>k+" "+(v===null?"缺失":v)).join("｜");
   const buyCount=buys.length,sellCount=sells.length;
