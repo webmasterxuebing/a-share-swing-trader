@@ -202,13 +202,14 @@ def get_cached_context(key, loader):
         CONTEXT_CACHE[key] = {"time": now, "data": value}
     return value
 
-def market_context():
+def market_context(force=False):
     cache_key = ("market-context",)
     now = time.time()
-    with CONTEXT_LOCK:
-        cached = CONTEXT_CACHE.get(cache_key)
-        if cached and now - cached["time"] < 300:
-            return dict(cached["data"])
+    if not force:
+        with CONTEXT_LOCK:
+            cached = CONTEXT_CACHE.get(cache_key)
+            if cached and now - cached["time"] < 300:
+                return dict(cached["data"])
 
     def load_one(item):
         symbol, name = item
@@ -218,22 +219,29 @@ def market_context():
         ret = float(x.close / d.iloc[-6].close - 1) * 100
         return name, score, ret
 
-    scores, returns, names = [], [], []
+    scores, returns, names, diagnostics = [], [], [], []
     with ThreadPoolExecutor(max_workers=3) as pool:
-        futures = [pool.submit(load_one, item) for item in MARKET_INDEXES.items()]
-        for future in futures:
+        future_map = {pool.submit(load_one, item): item for item in MARKET_INDEXES.items()}
+        for future, (symbol, index_name) in future_map.items():
             try:
-                name, score, ret = future.result(timeout=5)
+                name, score, ret = future.result(timeout=15)
                 names.append(name); scores.append(score); returns.append(ret)
-            except Exception:
-                continue
+                diagnostics.append({"name": name, "symbol": symbol, "ok": True, "score": score,
+                                    "return_5d": round(ret, 2)})
+            except Exception as exc:
+                message = f"{type(exc).__name__}: {exc}"
+                diagnostics.append({"name": index_name, "symbol": symbol, "ok": False, "error": message})
+                app.logger.warning("市场指数获取失败 %s(%s): %s", index_name, symbol, message)
     if not scores:
-        result = {"score": None, "state": "数据暂缺", "detail": "大盘指数数据暂不可用（不影响个股扫描）"}
+        result = {"score": None, "state": "数据暂缺", "detail": "三个指数均未取得有效数据（不影响个股扫描）",
+                  "errors": diagnostics}
     else:
         score = round(float(np.mean(scores)))
         state = "偏强" if score >= 7 else ("震荡" if score >= 4 else "偏弱")
+        if len(scores) < len(MARKET_INDEXES):
+            state = "部分可用·" + state
         result = {"score": score, "state": state, "detail": "、".join(names),
-                  "return_5d": round(float(np.mean(returns)), 2)}
+                  "return_5d": round(float(np.mean(returns)), 2), "errors": diagnostics}
     with CONTEXT_LOCK:
         CONTEXT_CACHE[cache_key] = {"time": now, "data": dict(result)}
     return result
@@ -434,6 +442,15 @@ def index():
 @app.get("/health")
 def health():
     return jsonify({"status": "ok", "service": "a-share-swing-trader", "version": "2.0"})
+
+@app.get("/api/market")
+def market_status():
+    # Diagnostic endpoint: refresh cached index responses on explicit request.
+    if request.args.get("refresh") == "1":
+        with CONTEXT_LOCK:
+            CONTEXT_CACHE.clear()
+        return jsonify(market_context(force=True))
+    return jsonify(market_context())
 
 @app.get("/api/scan")
 def scan():
