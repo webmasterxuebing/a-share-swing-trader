@@ -93,7 +93,11 @@ def parse_rows(rows, days, source):
                 volume = float(str(row[5]).replace(",", "")) if len(row) > 5 else 0.0
             except (TypeError, ValueError):
                 volume = 0.0
-            if pd.isna(date) or min(op, close, high, low) <= 0:
+            if pd.isna(date) or min(op, close, high, low) <= 0 or volume < 0:
+                continue
+            # Reject malformed bars rather than letting bad OHLC data distort ATR,
+            # breakout levels and the simulated stop/entry prices.
+            if high < max(op, close, low) or low > min(op, close, high):
                 continue
             parsed.append({"date": date, "open": op, "close": close, "high": high,
                            "low": low, "volume": volume})
@@ -102,7 +106,9 @@ def parse_rows(rows, days, source):
     df = pd.DataFrame(parsed)
     if df.empty:
         raise RuntimeError(f"{source}行情数据解析后为空（原始记录数：{len(rows or [])}）")
-    df = df.dropna(subset=["date", "open", "close", "high", "low"]).sort_values("date").tail(days).reset_index(drop=True)
+    df = (df.dropna(subset=["date", "open", "close", "high", "low"])
+            .sort_values("date").drop_duplicates(subset=["date"], keep="last")
+            .tail(days).reset_index(drop=True))
     if len(df) < 70:
         raise RuntimeError(f"{source}有效历史K线不足70根（仅{len(df)}根）")
     df["source"] = source
@@ -590,6 +596,7 @@ def detect_swing_markers(df, code, sector_name="", current_market=None, current_
 
             if sell_reason:
                 marks.append({"date": date, "type": "sell", "label": "卖",
+                              "holding_bars": bars_held,
                               "price": round(float(row.high) + atr * 0.25, 3),
                               "close": round(float(row.close), 3),
                               "execution_price": next_open, "execution_date": (
@@ -621,15 +628,25 @@ def pair_swing_trades(markers, visible_sell_dates=None):
                         "signal_sell_date": mark.get("date"),
                         "buy_price": round(buy_price, 3),
                         "sell_price": round(sell_price, 3),
-                        "return_pct": round(ret, 2)
+                        "return_pct": round(ret, 2),
+                        "holding_bars": mark.get("holding_bars")
                     })
             pending_buy = None
     returns = [t["return_pct"] for t in trades]
+    gains = sum(v for v in returns if v > 0)
+    losses = abs(sum(v for v in returns if v < 0))
+    equity = np.cumprod([1 + v / 100 for v in returns]) if returns else np.array([])
+    peaks = np.maximum.accumulate(equity) if len(equity) else np.array([])
+    drawdowns = (equity / peaks - 1) * 100 if len(equity) else np.array([])
+    holding = [t["holding_bars"] for t in trades if t.get("holding_bars") is not None]
     return {
         "trades": trades,
         "completed_count": len(trades),
         "average_return_pct": round(float(np.mean(returns)), 2) if returns else None,
-        "win_rate_pct": round(float(np.mean([v > 0 for v in returns])) * 100, 1) if returns else None
+        "win_rate_pct": round(float(np.mean([v > 0 for v in returns])) * 100, 1) if returns else None,
+        "profit_factor": round(gains / losses, 2) if losses > 0 else (None if gains == 0 else "∞"),
+        "max_drawdown_pct": round(float(np.min(drawdowns)), 2) if len(drawdowns) else None,
+        "average_holding_bars": round(float(np.mean(holding)), 1) if holding else None
     }
 
 
