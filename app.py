@@ -679,7 +679,7 @@ def pair_swing_trades(markers, visible_sell_dates=None):
     gains = sum(v for v in returns if v > 0)
     losses = abs(sum(v for v in returns if v < 0))
     equity = np.cumprod([1 + v / 100 for v in returns]) if returns else np.array([])
-    peaks = np.maximum.accumulate(equity) if len(equity) else np.array([])
+    peaks = np.maximum.accumulate(np.concatenate(([1.0], equity)))[1:] if len(equity) else np.array([])
     drawdowns = (equity / peaks - 1) * 100 if len(equity) else np.array([])
     holding = [t["holding_bars"] for t in trades if t.get("holding_bars") is not None]
     return {
