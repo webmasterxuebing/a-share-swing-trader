@@ -286,7 +286,7 @@ def get_stock_sector(code):
 def get_sector_history(sector):
     def load():
         end = datetime.now().strftime("%Y%m%d")
-        start = (datetime.now() - timedelta(days=260)).strftime("%Y%m%d")
+        start = (datetime.now() - timedelta(days=520)).strftime("%Y%m%d")
         d = ak.stock_board_industry_hist_em(symbol=sector, period="日k", start_date=start, end_date=end, adjust="")
         if d is None or d.empty:
             raise RuntimeError("板块历史数据为空")
@@ -294,11 +294,11 @@ def get_sector_history(sector):
         d["date"] = pd.to_datetime(d["date"])
         for c in ["open", "close", "high", "low", "volume"]:
             d[c] = pd.to_numeric(d[c], errors="coerce")
-        d = d.dropna(subset=["date", "open", "close", "high", "low"]).sort_values("date").tail(100).reset_index(drop=True)
+        d = d.dropna(subset=["date", "open", "close", "high", "low"]).sort_values("date").tail(260).reset_index(drop=True)
         if len(d) < 30:
             raise RuntimeError("板块历史数据不足")
         return d
-    return get_cached_context(("sector-history", sector), load)
+    return get_cached_context(("sector-history-v2", sector), load)
 
 def calc_indicators(df):
     d = df.copy()
@@ -320,85 +320,132 @@ def calc_indicators(df):
     return d
 
 
-def detect_swing_markers(df):
-    """
-    Historical K-line markers use the same four stock-only dimensions available
-    on each historical candle: trend(25), volume/price(20), entry position(15),
-    and risk(10). Normalize the available 70 points to 100. Market and sector
-    history are intentionally excluded rather than pretending today's context
-    was known on every historical date.
-    """
-    marks = []
-    in_swing = False
+def calculate_signal_snapshot(x, p, market, sector_score):
+    """Single source of truth for live scan and historical K-line signal scoring."""
+    reasons = []
+    trend = (10 if x.ema5 > x.ema10 > x.ema20 else (5 if x.ema5 > x.ema10 else 0))
+    trend += 7 if x.close > x.ema20 else 0
+    trend += 5 if x.close > x.ema60 else 0
+    trend += 3 if x.macd > 0 and x.dif > x.dea else 0
+    if trend >= 18: reasons.append("个股中短期趋势偏强")
+    elif trend < 10: reasons.append("个股趋势偏弱")
+
+    vr = float(x.vol_ratio) if pd.notna(x.vol_ratio) else 0
+    volume = (8 if 1.2 <= vr <= 2.5 else (5 if vr > 2.5 else (3 if 0.8 <= vr < 1.2 else 0)))
+    volume += 5 if x.close > x.open else 0
+    volume += 3 if x.close > p.close else 0
+    volume += 4 if x.close > p.close and vr >= 1.0 else 0
+    volume = min(20, volume)
+    if vr >= 1.2 and x.close > p.close: reasons.append("价涨量增")
+    elif x.close < p.close and vr < 1: reasons.append("回调缩量")
+
+    distance = (float(x.close) / float(x.ema20) - 1) * 100 if x.ema20 else 0
+    entry = (8 if 0 <= distance <= 3 else (5 if 3 < distance <= 5 else (2 if 5 < distance <= 8 else 0)))
+    entry += 3 if x.close > x.ema20 else 0
+    entry += 4 if 45 <= x.rsi <= 65 else (2 if 40 <= x.rsi < 45)
+    if distance > 8: reasons.append("偏离EMA20较远，注意追高风险")
+    elif 0 <= distance <= 5: reasons.append("价格处于均线附近的可观察区域")
+
+    atr_pct = float(x.atr / x.close * 100) if x.close else 99
+    risk = (3 if 45 <= x.rsi <= 68 else (1 if 35 <= x.rsi < 45 else 0))
+    risk += 3 if atr_pct < 3 else (1 if atr_pct < 5 else 0)
+    risk += 2 if x.close > x.ema60 else 0
+    risk += 2 if abs(float(x.close / p.close - 1) * 100) < 7 else 0
+    if x.rsi > 75: reasons.append("RSI超买，谨防追高")
+    if atr_pct >= 5: reasons.append("近期波动较大，控制仓位")
+
+    parts = {"大盘": market.get("score"), "板块": sector_score,
+             "趋势": trend, "量价": volume, "买点": entry, "风控": risk}
+    weights = {"大盘": 10, "板块": 20, "趋势": 25, "量价": 20, "买点": 15, "风控": 10}
+    earned = sum(parts[k] for k in parts if parts[k] is not None)
+    available = sum(weights[k] for k in parts if parts[k] is not None)
+    score = int(round(earned / available * 100)) if available else 0
+    missing = []
+    if market.get("score") is None: missing.append("大盘")
+    if sector_score is None: missing.append("板块")
+    if missing: reasons.append("未取得" + "、".join(missing) + "数据，综合分按可用维度折算")
+
+    if score >= 85: signal = "强势关注"
+    elif score >= 70: signal = "关注买入"
+    elif score >= 55: signal = "等待回踩"
+    elif score >= 40: signal = "观望"
+    else: signal = "暂不介入"
+    if market.get("score") is not None and market["score"] <= 2 and signal in ("强势关注", "关注买入"):
+        signal = "等待回踩"
+        reasons.append("大盘环境偏弱，暂缓追买")
+    return {"score": score, "signal": signal, "scores": parts, "missing": missing,
+            "reasons": reasons, "trend": trend, "volume": volume, "entry": entry,
+            "risk": risk, "atr_pct": atr_pct, "distance": distance, "vol_ratio": vr}
+
+
+def historical_context_by_date(sector_name=""):
+    market_parts = {}
+    for symbol in MARKET_INDEXES:
+        try:
+            idx = calc_indicators(get_index_history(symbol, 260))
+            for i in range(5, len(idx)):
+                row, prev5 = idx.iloc[i], idx.iloc[i-5]
+                date = pd.to_datetime(row.date).strftime("%Y-%m-%d")
+                score = (4 if row.close > row.ema20 else 0) + (3 if row.ema5 > row.ema20 else 0) + (3 if row.close > prev5.close else 0)
+                ret = float(row.close / prev5.close - 1) * 100 if prev5.close else 0
+                market_parts.setdefault(date, []).append((score, ret))
+        except Exception as exc:
+            app.logger.warning("历史大盘背景获取失败 %s: %s", symbol, exc)
+
+    market_by_date = {}
+    for date, values in market_parts.items():
+        market_by_date[date] = {"score": round(float(np.mean([v[0] for v in values]))),
+                                "return_5d": float(np.mean([v[1] for v in values]))}
+
+    sector_by_date = {}
+    if sector_name and "（板块行情暂缺）" not in sector_name:
+        try:
+            sd = calc_indicators(get_sector_history(sector_name))
+            for i in range(5, len(sd)):
+                row, prev5 = sd.iloc[i], sd.iloc[i-5]
+                date = pd.to_datetime(row.date).strftime("%Y-%m-%d")
+                value = (8 if row.close > row.ema20 else 0) + (5 if row.ema5 > row.ema20 else 0)
+                value += 4 if row.close > prev5.close else 0
+                market_ret = market_by_date.get(date, {}).get("return_5d")
+                sector_ret = float(row.close / prev5.close - 1) * 100 if prev5.close else 0
+                if market_ret is not None and sector_ret > market_ret:
+                    value += 3
+                sector_by_date[date] = value
+        except Exception as exc:
+            app.logger.warning("历史板块背景获取失败 %s: %s", sector_name, exc)
+    return market_by_date, sector_by_date
+
+
+def detect_swing_markers(df, code, sector_name=""):
+    """Mark only the same full composite signals used by the live stock scanner."""
+    market_by_date, sector_by_date = historical_context_by_date(sector_name)
+    marks, in_swing = [], False
     for i in range(1, len(df)):
-        row, prev = df.iloc[i], df.iloc[i - 1]
-        close, prev_close = float(row.close), float(prev.close)
-        ema5, ema10, ema20, ema60 = map(float, (row.ema5, row.ema10, row.ema20, row.ema60))
-        macd, dif, dea = float(row.macd), float(row.dif), float(row.dea)
-        rsi = float(row.rsi)
-        vr = float(row.vol_ratio) if pd.notna(row.vol_ratio) else 0.0
-
-        # Trend: 25 points, consistent with the live stock-trend dimension.
-        trend = (10 if ema5 > ema10 > ema20 else (5 if ema5 > ema10 else 0))
-        trend += 7 if close > ema20 else 0
-        trend += 5 if close > ema60 else 0
-        trend += 3 if macd > 0 and dif > dea else 0
-
-        # Volume/price: 20 points.
-        volume = (8 if 1.2 <= vr <= 2.5 else (5 if vr > 2.5 else (3 if 0.8 <= vr < 1.2 else 0)))
-        volume += 5 if close > float(row.open) else 0
-        volume += 3 if close > prev_close else 0
-        volume += 4 if close > prev_close and vr >= 1.0 else 0
-        volume = min(20, volume)
-
-        # Entry position: 15 points.
-        distance = (close / ema20 - 1) * 100 if ema20 else 999
-        entry = (8 if 0 <= distance <= 3 else (5 if 3 < distance <= 5 else (2 if 5 < distance <= 8 else 0)))
-        entry += 3 if close > ema20 else 0
-        entry += 4 if 45 <= rsi <= 65 else (2 if 40 <= rsi < 45 else 0)
-
-        # Risk control: 10 points.
-        atr = float(row.atr) if pd.notna(row.atr) else max(close * 0.02, 0.01)
-        atr_pct = atr / close * 100 if close else 99
-        risk = (3 if 45 <= rsi <= 68 else (1 if 35 <= rsi < 45 else 0))
-        risk += 3 if atr_pct < 3 else (1 if atr_pct < 5 else 0)
-        risk += 2 if close > ema60 else 0
-        risk += 2 if abs((close / prev_close - 1) * 100) < 7 else 0
-
-        technical_score = int(round((trend + volume + entry + risk) / 70 * 100))
-        buy_condition = technical_score >= 70
-        sell_condition = (
-            close < ema20 and (ema5 < ema10 or macd < 0)
-        ) or (
-            close < ema10 and ema5 < ema10 and macd < 0 and macd < float(prev.macd)
+        row, prev = df.iloc[i], df.iloc[i-1]
+        date = pd.to_datetime(row.date).strftime("%Y-%m-%d")
+        market = market_by_date.get(date, {"score": None, "return_5d": None})
+        snapshot = calculate_signal_snapshot(row, prev, market, sector_by_date.get(date))
+        atr = float(row.atr) if pd.notna(row.atr) else max(float(row.close) * 0.02, 0.01)
+        buy_condition = snapshot["signal"] in ("强势关注", "关注买入")
+        sell_condition = (row.close < row.ema20 and (row.ema5 < row.ema10 or row.macd < 0)) or (
+            row.close < row.ema10 and row.ema5 < row.ema10 and row.macd < 0 and row.macd < prev.macd
         )
-
         if not in_swing and buy_condition:
-            reasons = []
-            if trend >= 18: reasons.append("中短期趋势偏强")
-            if volume >= 12: reasons.append("量价配合")
-            if 0 <= distance <= 5: reasons.append("价格靠近EMA20")
-            if risk >= 6: reasons.append("波动风险相对可控")
-            marks.append({
-                "date": pd.to_datetime(row.date).strftime("%Y-%m-%d"),
-                "type": "buy", "label": "买",
-                "price": round(float(row.low) - atr * 0.25, 3),
-                "close": round(close, 3),
-                "score": technical_score,
-                "reason": "个股技术评分达到70分：" + ("、".join(reasons) if reasons else "趋势、量价、位置及风控综合达标")
-            })
+            marks.append({"date": date, "type": "buy", "label": "买",
+                          "price": round(float(row.low) - atr * 0.25, 3),
+                          "close": round(float(row.close), 3), "score": snapshot["score"],
+                          "signal": snapshot["signal"],
+                          "reason": snapshot["signal"] + "：综合评分" + str(snapshot["score"]) + "分；" + "、".join(snapshot["reasons"])})
             in_swing = True
         elif in_swing and sell_condition:
-            marks.append({
-                "date": pd.to_datetime(row.date).strftime("%Y-%m-%d"),
-                "type": "sell", "label": "卖",
-                "price": round(float(row.high) + atr * 0.25, 3),
-                "close": round(close, 3),
-                "score": technical_score,
-                "reason": "跌破中期均线且短线趋势/动能转弱，波段退出提示"
-            })
+            marks.append({"date": date, "type": "sell", "label": "卖",
+                          "price": round(float(row.high) + atr * 0.25, 3),
+                          "close": round(float(row.close), 3), "score": snapshot["score"],
+                          "signal": snapshot["signal"],
+                          "reason": "跌破中期均线且短线趋势/动能转弱，波段退出提示"})
             in_swing = False
     return marks
+
 
 def score_market():
     return market_context()
@@ -424,55 +471,11 @@ def analyze(code, market_data=None, include_sector=True, allow_history_fallback=
             sector_state = "强势" if sector_score >= 14 else ("一般" if sector_score >= 8 else "偏弱")
         except Exception:
             sector_name = sector_name + "（板块行情暂缺）"
-    # 25分：个股趋势
-    trend = (10 if x.ema5 > x.ema10 > x.ema20 else (5 if x.ema5 > x.ema10 else 0))
-    trend += 7 if x.close > x.ema20 else 0
-    trend += 5 if x.close > x.ema60 else 0
-    trend += 3 if x.macd > 0 and x.dif > x.dea else 0
-    if trend >= 18: reasons.append("个股中短期趋势偏强")
-    elif trend < 10: reasons.append("个股趋势偏弱")
-    # 20分：量价关系
-    vr = float(x.vol_ratio) if pd.notna(x.vol_ratio) else 0
-    volume = (8 if 1.2 <= vr <= 2.5 else (5 if vr > 2.5 else (3 if 0.8 <= vr < 1.2 else 0)))
-    volume += 5 if x.close > x.open else 0
-    volume += 3 if x.close > p.close else 0
-    volume += 4 if x.close > p.close and vr >= 1.0 else 0
-    volume = min(20, volume)
-    if vr >= 1.2 and x.close > p.close: reasons.append("价涨量增")
-    elif x.close < p.close and vr < 1: reasons.append("回调缩量")
-    # 15分：买入位置
-    distance = (float(x.close) / float(x.ema20) - 1) * 100 if x.ema20 else 0
-    entry = (8 if 0 <= distance <= 3 else (5 if 3 < distance <= 5 else (2 if 5 < distance <= 8 else 0)))
-    entry += 3 if x.close > x.ema20 else 0
-    entry += 4 if 45 <= x.rsi <= 65 else (2 if 40 <= x.rsi < 45 else 0)
-    if distance > 8: reasons.append("偏离EMA20较远，注意追高风险")
-    elif 0 <= distance <= 5: reasons.append("价格处于均线附近的可观察区域")
-    # 10分：风险控制，分数越高代表风险越可控
-    atr_pct = float(x.atr / x.close * 100) if x.close else 99
-    risk = (3 if 45 <= x.rsi <= 68 else (1 if 35 <= x.rsi < 45 else 0))
-    risk += 3 if atr_pct < 3 else (1 if atr_pct < 5 else 0)
-    risk += 2 if x.close > x.ema60 else 0
-    risk += 2 if abs(float(x.close / p.close - 1) * 100) < 7 else 0
-    if x.rsi > 75: reasons.append("RSI超买，谨防追高")
-    if atr_pct >= 5: reasons.append("近期波动较大，控制仓位")
-    # 市场10分、板块20分：数据缺失时不把缺失误判为0，按可用权重折算
-    parts = {"大盘": market.get("score"), "板块": sector_score, "趋势": trend, "量价": volume, "买点": entry, "风控": risk}
-    weights = {"大盘": 10, "板块": 20, "趋势": 25, "量价": 20, "买点": 15, "风控": 10}
-    earned = sum((parts[k] / weights[k]) * weights[k] for k in parts if parts[k] is not None)
-    available = sum(weights[k] for k in parts if parts[k] is not None)
-    score = int(round(earned / available * 100)) if available else 0
-    missing = []
-    if market.get("score") is None: missing.append("大盘")
-    if sector_score is None: missing.append("板块")
-    if missing: reasons.append("未取得" + "、".join(missing) + "数据，综合分按可用维度折算")
-    if score >= 85: signal = "强势关注"
-    elif score >= 70: signal = "关注买入"
-    elif score >= 55: signal = "等待回踩"
-    elif score >= 40: signal = "观望"
-    else: signal = "暂不介入"
-    if market.get("score") is not None and market["score"] <= 2 and signal in ("强势关注", "关注买入"):
-        signal = "等待回踩"
-        reasons.append("大盘环境偏弱，暂缓追买")
+    snapshot = calculate_signal_snapshot(x, p, market, sector_score)
+    trend, volume, entry, risk = snapshot["trend"], snapshot["volume"], snapshot["entry"], snapshot["risk"]
+    vr, atr_pct = snapshot["vol_ratio"], snapshot["atr_pct"]
+    parts, score, signal = snapshot["scores"], snapshot["score"], snapshot["signal"]
+    missing, reasons = snapshot["missing"], snapshot["reasons"]
     prev_close = float(p.close)
     change_pct = (float(x.close) / prev_close - 1) * 100 if prev_close else 0
     return {
@@ -549,7 +552,7 @@ def history(code):
         # Detect signals over the full 260-bar history so the first visible candle
         # is not incorrectly treated as the beginning of a swing.
         full_df = calc_indicators(get_history(code, 260))
-        markers_all = detect_swing_markers(full_df)
+        markers_all = detect_swing_markers(full_df, code, get_stock_sector(code))
         df = full_df.tail(120).reset_index(drop=True)
         visible_dates = set(df["date"].dt.strftime("%Y-%m-%d"))
         markers = [m for m in markers_all if m["date"] in visible_dates]
