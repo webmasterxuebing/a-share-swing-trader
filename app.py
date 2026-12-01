@@ -342,7 +342,7 @@ def calculate_signal_snapshot(x, p, market, sector_score):
     distance = (float(x.close) / float(x.ema20) - 1) * 100 if x.ema20 else 0
     entry = (8 if 0 <= distance <= 3 else (5 if 3 < distance <= 5 else (2 if 5 < distance <= 8 else 0)))
     entry += 3 if x.close > x.ema20 else 0
-    entry += 4 if 45 <= x.rsi <= 65 else (2 if 40 <= x.rsi < 45)
+    entry += 4 if 45 <= x.rsi <= 65 else (2 if 40 <= x.rsi < 45 else 0)
     if distance > 8: reasons.append("偏离EMA20较远，注意追高风险")
     elif 0 <= distance <= 5: reasons.append("价格处于均线附近的可观察区域")
 
