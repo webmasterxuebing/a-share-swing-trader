@@ -27,11 +27,11 @@ textarea{width:min(680px,100%);height:76px;resize:vertical}button{background:#24
 <div class="controls"><textarea id="codes">{{ defaults }}</textarea><button id="scanBtn" onclick="scan()">开始扫描</button></div>
 <div id="marketbar" class="marketbar">市场环境：等待扫描</div><div class="error" id="marketErrors"></div>
 <div class="stats"><div class="stat"><span class="muted">扫描成功</span><b id="count">0</b></div><div class="stat"><span class="muted">强势关注/关注买入</span><b id="buys" class="buy">0</b></div><div class="stat"><span class="muted">等待回踩</span><b id="waits">0</b></div><div class="stat"><span class="muted">观望/暂不介入</span><b id="sells" class="sell">0</b></div></div>
-<div id="errors" class="error"></div><div class="tablewrap"><table><thead><tr><th>代码</th><th>股票名称</th><th>所属行业</th><th>最新收盘</th><th>涨跌幅</th><th>综合评分</th><th>信号</th><th>大盘</th><th>板块</th><th>EMA20</th><th>RSI</th><th>量比</th><th>日期</th></tr></thead><tbody id="tbody"><tr><td colspan="13" class="muted">点击开始扫描，选择股票查看K线</td></tr></tbody></table></div>
+<div id="errors" class="error"></div><div class="tablewrap"><table><thead><tr><th>代码</th><th>股票名称</th><th>所属行业</th><th>最新收盘</th><th>涨跌幅</th><th>综合评分</th><th>信号</th><th>买点形态</th><th>ADX</th><th>大盘</th><th>板块</th><th>EMA20</th><th>RSI</th><th>量比</th><th>日期</th></tr></thead><tbody id="tbody"><tr><td colspan="15" class="muted">点击开始扫描，选择股票查看K线</td></tr></tbody></table></div>
 </section>
 <section class="panel"><h3 id="chartTitle">个股K线与趋势均线</h3><div class="muted">点击上方股票行加载日K线。综合评分会显示各维度得分及缺失数据提示。</div><div id="chartPinnedInfo" class="chart-pinned">点击K线中的任意交易日，锁定该日行情；再次点击其他日期才会切换。</div><div id="chart"></div>
 <div id="tradeStats" class="trade-stats">历史已完成回转：<strong>—</strong>　平均收益率：<strong>—</strong></div>
-<div class="tablewrap"><table class="trade-table"><thead><tr><th>买入日期</th><th>买入参考价</th><th>卖出日期</th><th>卖出参考价</th><th>本次收益率</th></tr></thead><tbody id="tradeBody"><tr><td colspan="5" class="muted">选择股票后显示历史买卖配对收益</td></tr></tbody></table></div>
+<div class="tablewrap"><table class="trade-table"><thead><tr><th>模拟买入成交日</th><th>模拟买入价</th><th>模拟卖出成交日</th><th>模拟卖出价</th><th>本次收益率</th></tr></thead><tbody id="tradeBody"><tr><td colspan="5" class="muted">选择股票后显示历史买卖配对收益</td></tr></tbody></table></div>
 <div id="reasons" class="muted"></div></section>
 <div class="footer">评分说明：大盘10分、板块20分、趋势25分、量价20分、买入位置15分、风险控制10分。大盘或板块数据暂缺时，系统按可用维度折算，并在个股详情中标明，不将缺失数据直接当作弱势。数据为公开日线数据，存在延迟、接口限流及数据差异；模型信号不保证收益，不构成投资建议。</div>
 </main>
@@ -56,7 +56,7 @@ async function scan(){
   const m=j.market||{};document.getElementById("marketbar").innerHTML='市场环境：<strong>'+(m.state||"数据暂缺")+'</strong>　大盘评分：'+scoreCell(m.score,10)+'　近5日指数均值：'+(m.return_5d===undefined?"—":m.return_5d+"%")+'　<span class="muted">'+(m.detail||"指数数据暂不可用")+'</span>';
   const marketErrors=(m.errors||[]).filter(e=>!e.ok).map(e=>e.name+"("+e.symbol+")："+e.error);
   document.getElementById("marketErrors").textContent=marketErrors.length?"指数诊断："+marketErrors.join("；"):"";
-  document.getElementById("tbody").innerHTML=latest.map(x=>'<tr class="row" onclick="loadChart(\''+x.code+'\')"><td><strong>'+x.code+'</strong></td><td>'+(x.name||"名称待补充")+'</td><td>'+(x.sector||"—")+'</td><td>'+x.close+'</td><td class="'+(x.change_pct>=0?'buy':'sell')+'">'+x.change_pct+'%</td><td class="score" title="'+Object.entries(x.scores||{}).map(([k,v])=>k+":"+fmt(v)).join("；")+'">'+x.score+'</td><td><span class="pill">'+x.signal+'</span></td><td>'+scoreCell(x.market_score,10)+'</td><td>'+scoreCell(x.sector_score,20)+'</td><td>'+x.ema20+'</td><td>'+x.rsi+'</td><td>'+fmt(x.vol_ratio)+'</td><td>'+zhDate(x.date)+'</td></tr>').join("")||'<tr><td colspan="13">无成功结果</td></tr>';
+  document.getElementById("tbody").innerHTML=latest.map(x=>'<tr class="row" onclick="loadChart(\''+x.code+'\')"><td><strong>'+x.code+'</strong></td><td>'+(x.name||"名称待补充")+'</td><td>'+(x.sector||"—")+'</td><td>'+x.close+'</td><td class="'+(x.change_pct>=0?'buy':'sell')+'">'+x.change_pct+'%</td><td class="score" title="'+Object.entries(x.scores||{}).map(([k,v])=>k+":"+fmt(v)).join("；")+'">'+x.score+'</td><td><span class="pill">'+x.signal+'</span></td><td>'+fmt(x.entry_setup)+'</td><td>'+fmt(x.adx)+'</td><td>'+scoreCell(x.market_score,10)+'</td><td>'+scoreCell(x.sector_score,20)+'</td><td>'+x.ema20+'</td><td>'+x.rsi+'</td><td>'+fmt(x.vol_ratio)+'</td><td>'+zhDate(x.date)+'</td></tr>').join("")||'<tr><td colspan="15">无成功结果</td></tr>';
   document.getElementById("errors").textContent=(j.errors||[]).map(e=>e.code+" "+(e.name||"") + ": "+e.error).join("；");
   if(latest.length)loadChart(latest[0].code);
  }catch(e){document.getElementById("errors").textContent=e.message}
@@ -73,7 +73,7 @@ async function loadChart(code){
   const marks=j.swing_markers||[];
   const buys=marks.filter(m=>m.type==="buy"),sells=marks.filter(m=>m.type==="sell");
   const trades=j.swing_trades||[],tradeStats=j.trade_stats||{};
-  const tradeBySellDate=Object.fromEntries(trades.map(t=>[t.sell_date,t]));
+  const tradeBySellDate=Object.fromEntries(trades.map(t=>[t.signal_sell_date||t.sell_date,t]));
   const buyTrace={x:buys.map(m=>m.date),y:buys.map(m=>m.price),text:buys.map(m=>"买"),customdata:buys.map(m=>m.reason+"；参考收盘价："+m.close),type:"scatter",mode:"markers+text",name:"波段买点",textposition:"bottom center",textfont:{color:"#16c784",size:13},marker:{symbol:"triangle-up",size:13,color:"#16c784",line:{width:1,color:"#ffffff"}},hovertemplate:"%{x|%y-%m}<br>波段买点：%{customdata}<extra></extra>"};
   const sellTrace={x:sells.map(m=>m.date),y:sells.map(m=>m.price),text:sells.map(m=>"卖"),customdata:sells.map(m=>{const t=tradeBySellDate[m.date];return m.reason+"；参考收盘价："+m.close+(t?"；本次配对收益率："+(t.return_pct>0?"+":"")+t.return_pct+"%":"；未找到图表范围内的配对买点")}),type:"scatter",mode:"markers+text",name:"波段卖点",textposition:"top center",textfont:{color:"#ea5455",size:13},marker:{symbol:"triangle-down",size:13,color:"#ea5455",line:{width:1,color:"#ffffff"}},hovertemplate:"%{x|%y-%m}<br>波段卖点：%{customdata}<extra></extra>"};
   await Plotly.newPlot("chart",[candle,...lines,buyTrace,sellTrace],{paper_bgcolor:"#121d30",plot_bgcolor:"#121d30",font:{color:"#dce6f5"},hovermode:"x",xaxis:{tickformat:"%y-%m",tickangle:-35,rangeslider:{visible:false},gridcolor:"#26364e",showspikes:true,spikemode:"across",spikesnap:"cursor",spikethickness:1,spikedash:"dash",spikecolor:"#f3c969"},yaxis:{gridcolor:"#26364e"},legend:{orientation:"h"},margin:{l:55,r:20,t:15,b:40}},{responsive:true});
@@ -91,15 +91,15 @@ async function loadChart(code){
    Plotly.relayout(chartEl,{hovermode:"x",shapes:[{type:"line",xref:"x",yref:"paper",x0:date,x1:date,y0:0,y1:1,line:{color:"#f3c969",width:1.5,dash:"dash"}}],annotations:[{xref:"x",yref:"y",x:date,y:bar.high,text:tipText,showarrow:true,arrowhead:2,ax:65,ay:-55,bgcolor:"#17263b",bordercolor:"#f3c969",borderwidth:1,borderpad:7,font:{color:"#ffffff",size:12},align:"left"}]});
   });
   const avg=tradeStats.average_return_pct;
-  document.getElementById("tradeStats").innerHTML="历史已完成回转：<strong>"+(tradeStats.completed_count||0)+" 笔</strong>　平均收益率：<strong class='"+(avg===null?"":avg>=0?"buy":"sell")+"'>"+(avg===null?"暂无":(avg>0?"+":"")+avg+"%")+"</strong>　<span>按买卖日收盘价计算，未扣佣金及税费</span>";
+  document.getElementById("tradeStats").innerHTML="历史已完成回转：<strong>"+(tradeStats.completed_count||0)+" 笔</strong>　胜率：<strong>"+(tradeStats.win_rate_pct===null||tradeStats.win_rate_pct===undefined?"—":tradeStats.win_rate_pct+"%")+"</strong>　平均收益率：<strong class='"+(avg===null?"":avg>=0?"buy":"sell")+"'>"+(avg===null?"暂无":(avg>0?"+":"")+avg+"%")+"</strong>　<span>按信号次日开盘模拟成交，未扣佣金、税费及滑点</span>";
   document.getElementById("tradeBody").innerHTML=trades.length?trades.map(t=>'<tr><td>'+zhDate(t.buy_date)+'</td><td>'+t.buy_price+'</td><td>'+zhDate(t.sell_date)+'</td><td>'+t.sell_price+'</td><td class="'+(t.return_pct>=0?"positive":"negative")+'">'+(t.return_pct>0?"+":"")+t.return_pct+'%</td></tr>').join(""):'<tr><td colspan="5" class="muted">当前显示区间暂无已完成的买入→卖出配对；未卖出的买点不计入平均收益率</td></tr>';
   const s=j.summary||{},parts=s.scores||{};
   const detail=Object.entries(parts).map(([k,v])=>k+" "+(v===null?"缺失":v)).join("｜");
   const buyCount=buys.length,sellCount=sells.length;
   const firstBuy=buys.length?buys[0]:null;
   const latestBuy=buys.length?buys[buys.length-1]:null;
-  const markerText="｜历史买点："+buyCount+" 个，历史卖点："+sellCount+" 个"+(firstBuy?"｜首次买入信号："+zhDate(firstBuy.date)+"，参考收盘价："+firstBuy.close+"，技术评分："+firstBuy.score:"｜最近120根K线未触发70分技术买入条件")+(latestBuy&&latestBuy!==firstBuy?"｜最近买点："+zhDate(latestBuy.date)+"，参考收盘价："+latestBuy.close:"");
-  const markerNote="｜说明：K线买卖点与扫描信号使用同一套六维综合评分及大盘降级规则，历史评分按当日大盘、板块和个股数据计算";
+  const markerText="｜历史买点："+buyCount+" 个，历史卖点："+sellCount+" 个｜入场形态："+(s.entry_setup||"—")+"｜ADX："+fmt(s.adx)+""+(firstBuy?"｜首次买入信号："+zhDate(firstBuy.date)+"，参考收盘价："+firstBuy.close+"，技术评分："+firstBuy.score:"｜最近120根K线未触发70分技术买入条件")+(latestBuy&&latestBuy!==firstBuy?"｜最近买点："+zhDate(latestBuy.date)+"，参考收盘价："+latestBuy.close:"");
+  const markerNote="｜说明：K线买卖点与扫描信号共用六维评分；买入需同时满足放量突破或缩量回踩企稳，退出结合ATR保护位、趋势破坏和20日时间退出";
   document.getElementById("reasons").textContent="综合评分 "+s.score+"｜"+s.signal+"｜"+detail+"｜行业："+(s.sector||"未知")+markerText+markerNote+"｜"+(s.reasons||[]).join("；");
  }catch(e){document.getElementById("reasons").textContent=e.message}
 }
