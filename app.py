@@ -78,20 +78,33 @@ def get_tencent_history(code, days=260):
 
 def parse_rows(rows, days, source):
     parsed = []
-    for row in rows:
-        if not isinstance(row, (list, tuple)) or len(row) < 6:
+    for row in rows or []:
+        if isinstance(row, str):
+            row = row.split(",")
+        if isinstance(row, dict):
+            row = [row.get("day") or row.get("date"), row.get("open"), row.get("close"),
+                   row.get("high"), row.get("low"), row.get("volume", 0)]
+        if not isinstance(row, (list, tuple)) or len(row) < 5:
             continue
         try:
-            parsed.append({"date": pd.to_datetime(row[0]), "open": float(row[1]), "close": float(row[2]),
-                           "high": float(row[3]), "low": float(row[4]), "volume": float(row[5])})
-        except (TypeError, ValueError):
+            date = pd.to_datetime(row[0], errors="coerce")
+            op, close, high, low = [float(str(v).replace(",", "")) for v in row[1:5]]
+            try:
+                volume = float(str(row[5]).replace(",", "")) if len(row) > 5 else 0.0
+            except (TypeError, ValueError):
+                volume = 0.0
+            if pd.isna(date) or min(op, close, high, low) <= 0:
+                continue
+            parsed.append({"date": date, "open": op, "close": close, "high": high,
+                           "low": low, "volume": volume})
+        except (TypeError, ValueError, IndexError):
             continue
     df = pd.DataFrame(parsed)
     if df.empty:
-        raise RuntimeError("行情数据解析后为空")
+        raise RuntimeError(f"{source}行情数据解析后为空（原始记录数：{len(rows or [])}）")
     df = df.dropna(subset=["date", "open", "close", "high", "low"]).sort_values("date").tail(days).reset_index(drop=True)
     if len(df) < 70:
-        raise RuntimeError(f"有效历史K线不足70根（仅{len(df)}根）")
+        raise RuntimeError(f"{source}有效历史K线不足70根（仅{len(df)}根）")
     df["source"] = source
     return df
 
@@ -142,48 +155,60 @@ def get_index_history(symbol, days=100):
             return item["data"].copy()
     errors = []
     df = None
-    # Primary: Tencent daily index K-lines.
+
+    # Tencent may return index K-lines as CSV strings rather than arrays.
     try:
         url = "https://web.ifzq.gtimg.cn/appstock/app/fqkline/get"
         r = requests.get(url, params={"param": f"{symbol},day,,,{days}"},
-                         headers={"User-Agent":"Mozilla/5.0", "Referer":"https://finance.qq.com/"},
-                         timeout=(2, 4))
+                         headers={"User-Agent":"Mozilla/5.0 (Windows NT 10.0; Win64; x64)",
+                                  "Referer":"https://gu.qq.com/", "Accept":"application/json,text/plain,*/*"},
+                         timeout=(4, 10))
         r.raise_for_status()
-        payload = r.text.strip()
-        if "=" in payload and not payload.lstrip().startswith("{"):
-            payload = payload.split("=", 1)[1].strip().rstrip(";")
-        node = (json.loads(payload).get("data") or {}).get(symbol) or {}
-        rows = node.get("day") or node.get("qfqday") or []
+        raw = r.text.strip()
+        if "=" in raw and not raw.lstrip().startswith("{"):
+            raw = raw.split("=", 1)[1].strip().rstrip(";")
+        payload = json.loads(raw)
+        node = (payload.get("data") or {}).get(symbol) or {}
+        rows = node.get("day") or node.get("qfqday") or node.get("qfq_day") or []
         df = parse_rows(rows, days, "腾讯指数")
     except Exception as exc:
-        errors.append(f"腾讯指数：{exc}")
+        errors.append(f"腾讯：{type(exc).__name__}: {exc}")
 
-    # Backup: Eastmoney daily K-lines. This avoids making market scoring depend
-    # on a single vendor/network route.
+    # Sina daily K-line endpoint; scale=240 represents daily bars.
+    if df is None:
+        try:
+            url = "https://money.finance.sina.com.cn/quotes_service/api/json_v2.php/CN_MarketData.getKLineData"
+            params = {"symbol": symbol, "scale": "240", "ma": "no", "datalen": str(max(days, 100))}
+            r = requests.get(url, params=params,
+                             headers={"User-Agent":"Mozilla/5.0 (Windows NT 10.0; Win64; x64)",
+                                      "Referer":"https://finance.sina.com.cn/", "Accept":"application/json,text/plain,*/*"},
+                             timeout=(4, 12))
+            r.raise_for_status()
+            rows = r.json()
+            if not isinstance(rows, list) or not rows:
+                raise RuntimeError(f"新浪返回空数据：{str(r.text)[:160]}")
+            df = parse_rows(rows, days, "新浪指数")
+        except Exception as exc:
+            errors.append(f"新浪：{type(exc).__name__}: {exc}")
+
+    # Eastmoney is retained as a third independent fallback.
     if df is None:
         try:
             secid = ("1." if symbol.startswith("sh") else "0.") + symbol[2:]
             url = "https://push2his.eastmoney.com/api/qt/stock/kline/get"
-            params = {
-                "secid": secid, "klt": "101", "fqt": "0", "lmt": str(days),
-                "end": "20500101", "fields1": "f1,f2,f3,f4,f5,f6",
-                "fields2": "f51,f52,f53,f54,f55,f56,f57,f58,f59,f60,f61"
-            }
+            params = {"secid":secid, "klt":"101", "fqt":"0", "lmt":str(days),
+                      "end":"20500101", "fields1":"f1,f2,f3,f4,f5,f6",
+                      "fields2":"f51,f52,f53,f54,f55,f56,f57,f58,f59,f60,f61"}
             r = requests.get(url, params=params,
-                             headers={"User-Agent":"Mozilla/5.0", "Referer":"https://quote.eastmoney.com/"},
-                             timeout=(2, 5))
+                             headers={"User-Agent":"Mozilla/5.0 (Windows NT 10.0; Win64; x64)",
+                                      "Referer":"https://quote.eastmoney.com/", "Accept":"application/json,text/plain,*/*"},
+                             timeout=(4, 12))
             r.raise_for_status()
-            data = (r.json().get("data") or {})
-            rows = data.get("klines") or []
-            parsed = []
-            for row in rows:
-                fields = row.split(",")
-                if len(fields) < 6:
-                    continue
-                parsed.append(fields[:6])
-            df = parse_rows(parsed, days, "东方财富指数")
+            data = r.json().get("data") or {}
+            rows = [line.split(",") for line in (data.get("klines") or [])]
+            df = parse_rows(rows, days, "东方财富指数")
         except Exception as exc:
-            errors.append(f"东方财富指数：{exc}")
+            errors.append(f"东方财富：{type(exc).__name__}: {exc}")
 
     if df is None:
         raise RuntimeError("指数行情源均不可用；" + "；".join(errors))
