@@ -359,38 +359,87 @@ def calc_indicators(df):
 
 
 def calculate_signal_snapshot(x, p, market, sector_score):
-    """Single source of truth for live scan and historical K-line signal scoring."""
+    """One scoring/entry decision shared by live scans and historical K-line markers."""
     reasons = []
-    trend = (10 if x.ema5 > x.ema10 > x.ema20 else (5 if x.ema5 > x.ema10 else 0))
-    trend += 7 if x.close > x.ema20 else 0
-    trend += 5 if x.close > x.ema60 else 0
-    trend += 3 if x.macd > 0 and x.dif > x.dea else 0
-    if trend >= 18: reasons.append("个股中短期趋势偏强")
-    elif trend < 10: reasons.append("个股趋势偏弱")
+    vr = float(x.vol_ratio) if pd.notna(x.vol_ratio) else 0.0
+    adx = float(x.adx) if pd.notna(x.adx) else 0.0
+    slope20 = float(x.ema20_slope) if pd.notna(x.ema20_slope) else 0.0
+    close_pos = float(x.close_position) if pd.notna(x.close_position) else 0.5
+    distance = (float(x.close) / float(x.ema20) - 1) * 100 if x.ema20 else 0.0
+    atr_pct = float(x.atr / x.close * 100) if x.close else 99.0
+    daily_change = float(x.change_pct) if pd.notna(x.change_pct) else 0.0
+    gap_pct = float(x.gap_pct) if pd.notna(x.gap_pct) else 0.0
+    rsi = float(x.rsi)
 
-    vr = float(x.vol_ratio) if pd.notna(x.vol_ratio) else 0
-    volume = (8 if 1.2 <= vr <= 2.5 else (5 if vr > 2.5 else (3 if 0.8 <= vr < 1.2 else 0)))
-    volume += 5 if x.close > x.open else 0
+    uptrend = bool(x.ema5 > x.ema10 > x.ema20 and x.close > x.ema20 and slope20 > 0)
+    breakout = (pd.notna(x.high20) and x.close > x.high20 and vr >= 1.2
+                and close_pos >= 0.65 and distance <= 6 and rsi <= 72
+                and daily_change <= 7)
+    pullback = (uptrend and x.low <= x.ema10 * 1.015 and x.close >= x.ema10
+                and x.close > p.close and 0.45 <= rsi <= 68
+                and 0.65 <= vr <= 1.4 and distance <= 4)
+    if breakout:
+        setup = "放量突破"
+    elif pullback:
+        setup = "缩量回踩企稳"
+    else:
+        setup = "暂无有效买点"
+
+    # Trend quality: alignment, price position, EMA20 slope, ADX and MACD.
+    trend = 8 if x.ema5 > x.ema10 > x.ema20 else (4 if x.ema5 > x.ema10 else 0)
+    trend += 5 if x.close > x.ema20 else 0
+    trend += 3 if x.close > x.ema60 else 0
+    trend += 4 if slope20 > 0.3 else (2 if slope20 > 0 else 0)
+    trend += 3 if adx >= 25 else (2 if adx >= 18 else 0)
+    trend += 2 if x.macd > 0 and x.dif > x.dea else 0
+    trend = min(25, trend)
+    if trend >= 18:
+        reasons.append("中短期均线与趋势强度较好")
+    elif trend < 10:
+        reasons.append("趋势结构偏弱，避免逆势抄底")
+
+    # Volume/price quality rewards constructive participation, not volume alone.
+    volume = 6 if 1.2 <= vr <= 2.5 else (4 if vr > 2.5 else (3 if 0.9 <= vr < 1.2 else 0))
+    volume += 5 if close_pos >= 0.70 else (3 if close_pos >= 0.55 else 0)
     volume += 3 if x.close > p.close else 0
-    volume += 4 if x.close > p.close and vr >= 1.0 else 0
+    volume += 4 if x.close > p.close and vr >= 1.2 else 0
     volume = min(20, volume)
-    if vr >= 1.2 and x.close > p.close: reasons.append("价涨量增")
-    elif x.close < p.close and vr < 1: reasons.append("回调缩量")
+    if vr >= 1.2 and x.close > p.close and close_pos >= 0.6:
+        reasons.append("放量收强，买盘承接较好")
+    elif x.close < p.close and vr < 1:
+        reasons.append("回调缩量，观察支撑是否有效")
 
-    distance = (float(x.close) / float(x.ema20) - 1) * 100 if x.ema20 else 0
-    entry = (8 if 0 <= distance <= 3 else (5 if 3 < distance <= 5 else (2 if 5 < distance <= 8 else 0)))
-    entry += 3 if x.close > x.ema20 else 0
-    entry += 4 if 45 <= x.rsi <= 65 else (2 if 40 <= x.rsi < 45 else 0)
-    if distance > 8: reasons.append("偏离EMA20较远，注意追高风险")
-    elif 0 <= distance <= 5: reasons.append("价格处于均线附近的可观察区域")
+    # Entry location is deliberately separated from the overall trend score.
+    if setup == "放量突破":
+        entry = 15
+        reasons.append("放量突破近20日高点，收盘位置较强")
+    elif setup == "缩量回踩企稳":
+        entry = 14
+        reasons.append("上升趋势中回踩EMA10后收复，量能收敛")
+    elif uptrend and -1.5 <= distance <= 2.5 and 42 <= rsi <= 68:
+        entry = 8
+        reasons.append("处于上升趋势均线附近，等待明确转强K线")
+    elif uptrend and 2.5 < distance <= 5:
+        entry = 5
+        reasons.append("趋势仍偏强，但入场位置略高")
+    else:
+        entry = 0
+    if distance > 6:
+        reasons.append("偏离EMA20超过6%，不追高")
+    if rsi > 72:
+        reasons.append("RSI偏热，等待回落或横盘消化")
 
-    atr_pct = float(x.atr / x.close * 100) if x.close else 99
-    risk = (3 if 45 <= x.rsi <= 68 else (1 if 35 <= x.rsi < 45 else 0))
-    risk += 3 if atr_pct < 3 else (1 if atr_pct < 5 else 0)
+    # Risk score rewards manageable volatility and avoids abnormal gap/extension.
+    risk = 3 if 45 <= rsi <= 68 else (1 if 38 <= rsi < 45 or 68 < rsi <= 72 else 0)
+    risk += 2 if atr_pct <= 3.5 else (1 if atr_pct <= 5 else 0)
     risk += 2 if x.close > x.ema60 else 0
-    risk += 2 if abs(float(x.close / p.close - 1) * 100) < 7 else 0
-    if x.rsi > 75: reasons.append("RSI超买，谨防追高")
-    if atr_pct >= 5: reasons.append("近期波动较大，控制仓位")
+    risk += 2 if abs(distance) <= 5 else (1 if abs(distance) <= 7 else 0)
+    risk += 1 if abs(gap_pct) <= 3 and abs(daily_change) <= 6 else 0
+    risk = min(10, risk)
+    if atr_pct >= 5:
+        reasons.append("ATR波动率偏高，需降低仓位并放宽噪声容忍度")
+    if abs(gap_pct) >= 4:
+        reasons.append("当日跳空幅度较大，谨慎按收盘信号追入")
 
     parts = {"大盘": market.get("score"), "板块": sector_score,
              "趋势": trend, "量价": volume, "买点": entry, "风控": risk}
@@ -398,22 +447,39 @@ def calculate_signal_snapshot(x, p, market, sector_score):
     earned = sum(parts[k] for k in parts if parts[k] is not None)
     available = sum(weights[k] for k in parts if parts[k] is not None)
     score = int(round(earned / available * 100)) if available else 0
-    missing = []
-    if market.get("score") is None: missing.append("大盘")
-    if sector_score is None: missing.append("板块")
-    if missing: reasons.append("未取得" + "、".join(missing) + "数据，综合分按可用维度折算")
 
-    if score >= 85: signal = "强势关注"
-    elif score >= 70: signal = "关注买入"
-    elif score >= 55: signal = "等待回踩"
-    elif score >= 40: signal = "观望"
-    else: signal = "暂不介入"
+    missing = []
+    if market.get("score") is None:
+        missing.append("大盘")
+    if sector_score is None:
+        missing.append("板块")
+    if missing:
+        reasons.append("未取得" + "、".join(missing) + "数据，综合分按可用维度折算")
+
+    # A high composite score is not itself a buy trigger: require a concrete setup.
+    if score >= 85 and setup != "暂无有效买点":
+        signal = "强势关注"
+    elif score >= 70 and setup != "暂无有效买点":
+        signal = "关注买入"
+    elif score >= 55:
+        signal = "等待回踩"
+    elif score >= 40:
+        signal = "观望"
+    else:
+        signal = "暂不介入"
+
+    if distance > 6 or rsi > 72 or atr_pct >= 7 or abs(gap_pct) >= 6:
+        if signal in ("强势关注", "关注买入"):
+            signal = "等待回踩"
     if market.get("score") is not None and market["score"] <= 2 and signal in ("强势关注", "关注买入"):
         signal = "等待回踩"
-        reasons.append("大盘环境偏弱，暂缓追买")
+        reasons.append("大盘环境偏弱，暂缓新开仓")
+
     return {"score": score, "signal": signal, "scores": parts, "missing": missing,
             "reasons": reasons, "trend": trend, "volume": volume, "entry": entry,
-            "risk": risk, "atr_pct": atr_pct, "distance": distance, "vol_ratio": vr}
+            "risk": risk, "atr_pct": atr_pct, "distance": distance, "vol_ratio": vr,
+            "adx": round(adx, 1), "ema20_slope": round(slope20, 2),
+            "entry_setup": setup, "breakout": bool(breakout), "pullback": bool(pullback)}
 
 
 def historical_context_by_date(sector_name=""):
@@ -455,58 +521,104 @@ def historical_context_by_date(sector_name=""):
 
 
 def detect_swing_markers(df, code, sector_name="", current_market=None, current_sector_score=None):
-    """Mark only the same full composite signals used by the live stock scanner."""
+    """Generate non-lookahead swing markers with ATR protection and trend exits."""
     market_by_date, sector_by_date = historical_context_by_date(sector_name)
-    marks, in_swing = [], False
+    marks = []
+    in_swing = False
+    entry_close = entry_atr = peak_close = None
+    bars_held = 0
+    weak_close_days = 0
+
     for i in range(1, len(df)):
         row, prev = df.iloc[i], df.iloc[i-1]
         date = pd.to_datetime(row.date).strftime("%Y-%m-%d")
         market = market_by_date.get(date, {"score": None, "return_5d": None})
         sector_score = sector_by_date.get(date)
-        # On the latest candle, reuse the exact context values from analyze()/scan.
         if i == len(df) - 1:
             if current_market is not None:
                 market = current_market
             if current_sector_score is not None:
                 sector_score = current_sector_score
+
         snapshot = calculate_signal_snapshot(row, prev, market, sector_score)
-        atr = float(row.atr) if pd.notna(row.atr) else max(float(row.close) * 0.02, 0.01)
+        atr = float(row.atr) if pd.notna(row.atr) and row.atr > 0 else max(float(row.close) * 0.02, 0.01)
+        next_open = round(float(df.iloc[i + 1].open), 3) if i + 1 < len(df) else None
         buy_condition = snapshot["signal"] in ("强势关注", "关注买入")
-        sell_condition = (row.close < row.ema20 and (row.ema5 < row.ema10 or row.macd < 0)) or (
-            row.close < row.ema10 and row.ema5 < row.ema10 and row.macd < 0 and row.macd < prev.macd
-        )
+
         if not in_swing and buy_condition:
             marks.append({"date": date, "type": "buy", "label": "买",
                           "price": round(float(row.low) - atr * 0.25, 3),
-                          "close": round(float(row.close), 3), "score": snapshot["score"],
-                          "signal": snapshot["signal"],
-                          "reason": snapshot["signal"] + "：综合评分" + str(snapshot["score"]) + "分；" + "、".join(snapshot["reasons"])})
+                          "close": round(float(row.close), 3),
+                          "execution_price": next_open, "execution_date": (
+                              pd.to_datetime(df.iloc[i + 1].date).strftime("%Y-%m-%d") if i + 1 < len(df) else None),
+                          "score": snapshot["score"], "signal": snapshot["signal"],
+                          "setup": snapshot["entry_setup"],
+                          "reason": snapshot["signal"] + "：" + snapshot["entry_setup"] + "；综合评分" +
+                                    str(snapshot["score"]) + "分；" + "、".join(snapshot["reasons"])})
             in_swing = True
-        elif in_swing and sell_condition:
-            marks.append({"date": date, "type": "sell", "label": "卖",
-                          "price": round(float(row.high) + atr * 0.25, 3),
-                          "close": round(float(row.close), 3), "score": snapshot["score"],
-                          "signal": snapshot["signal"],
-                          "reason": "跌破中期均线且短线趋势/动能转弱，波段退出提示"})
-            in_swing = False
+            entry_close, entry_atr, peak_close = float(row.close), atr, float(row.close)
+            bars_held, weak_close_days = 0, 0
+            continue
+
+        if in_swing:
+            bars_held += 1
+            peak_close = max(float(peak_close), float(row.close))
+            below_ema20 = row.close < row.ema20 and row.ema5 < row.ema10
+            weak_close_days = weak_close_days + 1 if below_ema20 else 0
+
+            hard_stop = float(entry_close) - 2.2 * float(entry_atr)
+            trailing_stop = float(peak_close) - 2.8 * atr
+            active_stop = max(hard_stop, trailing_stop)
+            stop_hit = float(row.close) <= active_stop
+            profit_protect = (peak_close - float(entry_close) >= 1.5 * float(entry_atr)
+                              and peak_close - float(row.close) >= 2.0 * atr)
+            trend_break = weak_close_days >= 2 and row.macd < 0
+            long_trend_break = row.close < row.ema60
+            time_exit = bars_held >= 20 and (row.close < entry_close * 1.03 or snapshot["trend"] < 15)
+
+            sell_reason = None
+            if stop_hit:
+                sell_reason = "收盘跌破ATR动态保护位（初始止损约2.2倍ATR，盈利后跟踪止盈）"
+            elif profit_protect:
+                sell_reason = "波段已有浮盈，较阶段高点回撤达到ATR保护阈值"
+            elif trend_break:
+                sell_reason = "连续两日收于EMA20下方且短均线转弱，趋势确认破坏"
+            elif long_trend_break:
+                sell_reason = "收盘跌破EMA60，中期趋势破坏"
+            elif time_exit:
+                sell_reason = "持有达到20个交易日且趋势/收益未改善，执行时间退出"
+
+            if sell_reason:
+                marks.append({"date": date, "type": "sell", "label": "卖",
+                              "price": round(float(row.high) + atr * 0.25, 3),
+                              "close": round(float(row.close), 3),
+                              "execution_price": next_open, "execution_date": (
+                                  pd.to_datetime(df.iloc[i + 1].date).strftime("%Y-%m-%d") if i + 1 < len(df) else None),
+                              "score": snapshot["score"], "signal": "波段退出",
+                              "reason": sell_reason})
+                in_swing = False
+                entry_close = entry_atr = peak_close = None
+                bars_held, weak_close_days = 0, 0
     return marks
 
 
 def pair_swing_trades(markers, visible_sell_dates=None):
-    """Pair sequential buy/sell markers and calculate close-to-close returns."""
+    """Pair signals using next-session open as simulated execution, avoiding same-close lookahead."""
     trades, pending_buy = [], None
     for mark in markers:
         if mark.get("type") == "buy":
             pending_buy = mark
         elif mark.get("type") == "sell" and pending_buy is not None:
-            buy_price = float(pending_buy.get("close") or 0)
-            sell_price = float(mark.get("close") or 0)
+            buy_price = float(pending_buy.get("execution_price") or 0)
+            sell_price = float(mark.get("execution_price") or 0)
             if buy_price > 0 and sell_price > 0:
                 ret = (sell_price / buy_price - 1) * 100
                 if visible_sell_dates is None or mark.get("date") in visible_sell_dates:
                     trades.append({
-                        "buy_date": pending_buy.get("date"),
-                        "sell_date": mark.get("date"),
+                        "buy_date": pending_buy.get("execution_date") or pending_buy.get("date"),
+                        "sell_date": mark.get("execution_date") or mark.get("date"),
+                        "signal_buy_date": pending_buy.get("date"),
+                        "signal_sell_date": mark.get("date"),
                         "buy_price": round(buy_price, 3),
                         "sell_price": round(sell_price, 3),
                         "return_pct": round(ret, 2)
@@ -516,7 +628,8 @@ def pair_swing_trades(markers, visible_sell_dates=None):
     return {
         "trades": trades,
         "completed_count": len(trades),
-        "average_return_pct": round(float(np.mean(returns)), 2) if returns else None
+        "average_return_pct": round(float(np.mean(returns)), 2) if returns else None,
+        "win_rate_pct": round(float(np.mean([v > 0 for v in returns])) * 100, 1) if returns else None
     }
 
 
@@ -560,7 +673,9 @@ def analyze(code, market_data=None, include_sector=True, allow_history_fallback=
         "scores": parts, "missing_context": missing,
         "ema20": round(float(x.ema20), 2), "ema60": round(float(x.ema60), 2),
         "rsi": round(float(x.rsi), 1), "vol_ratio": round(vr, 2) if pd.notna(x.vol_ratio) else None,
-        "atr_pct": round(atr_pct, 2), "reasons": reasons, "history": df.tail(120)
+        "atr_pct": round(atr_pct, 2), "adx": snapshot["adx"],
+        "ema20_slope": snapshot["ema20_slope"], "entry_setup": snapshot["entry_setup"],
+        "reasons": reasons, "history": df.tail(120)
     }
 
 @app.get("/")
