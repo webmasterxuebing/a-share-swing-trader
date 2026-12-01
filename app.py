@@ -419,11 +419,13 @@ def calculate_signal_snapshot(x, p, market, sector_score):
     daily_change = float(x.change_pct) if pd.notna(x.change_pct) else 0.0
     gap_pct = float(x.gap_pct) if pd.notna(x.gap_pct) else 0.0
     rsi = float(x.rsi)
+    directional_strength = float(x.plus_di) > float(x.minus_di)
 
-    uptrend = bool(x.ema5 > x.ema10 > x.ema20 and x.close > x.ema20 and slope20 > 0)
+    uptrend = bool(x.ema5 > x.ema10 > x.ema20 and x.close > x.ema20
+                   and slope20 > 0 and directional_strength)
     breakout = (pd.notna(x.high20) and x.close > x.high20 and vr >= 1.2
                 and close_pos >= 0.65 and distance <= 6 and rsi <= 72
-                and daily_change <= 7)
+                and daily_change <= 7 and directional_strength)
     pullback = (uptrend and x.low <= x.ema10 * 1.015 and x.close >= x.ema10
                 and x.close > p.close and 0.45 <= rsi <= 68
                 and 0.65 <= vr <= 1.4 and distance <= 4)
@@ -439,7 +441,7 @@ def calculate_signal_snapshot(x, p, market, sector_score):
     trend += 5 if x.close > x.ema20 else 0
     trend += 3 if x.close > x.ema60 else 0
     trend += 4 if slope20 > 0.3 else (2 if slope20 > 0 else 0)
-    trend += 3 if adx >= 25 else (2 if adx >= 18 else 0)
+    trend += 3 if adx >= 25 and directional_strength else (2 if adx >= 18 and directional_strength else 0)
     trend += 2 if x.macd > 0 and x.dif > x.dea else 0
     trend = min(25, trend)
     if trend >= 18:
@@ -574,7 +576,7 @@ def detect_swing_markers(df, code, sector_name="", current_market=None, current_
     market_by_date, sector_by_date = historical_context_by_date(sector_name)
     marks = []
     in_swing = False
-    entry_close = entry_atr = peak_close = None
+    entry_close = entry_atr = peak_close = protective_stop = None
     bars_held = 0
     weak_close_days = 0
 
@@ -606,6 +608,7 @@ def detect_swing_markers(df, code, sector_name="", current_market=None, current_
                                     str(snapshot["score"]) + "分；" + "、".join(snapshot["reasons"])})
             in_swing = True
             entry_close, entry_atr, peak_close = float(row.close), atr, float(row.close)
+            protective_stop = float(entry_close) - 2.2 * float(entry_atr)
             bars_held, weak_close_days = 0, 0
             continue
 
@@ -616,8 +619,9 @@ def detect_swing_markers(df, code, sector_name="", current_market=None, current_
             weak_close_days = weak_close_days + 1 if below_ema20 else 0
 
             hard_stop = float(entry_close) - 2.2 * float(entry_atr)
-            trailing_stop = float(peak_close) - 2.8 * atr
-            active_stop = max(hard_stop, trailing_stop)
+            trailing_candidate = float(peak_close) - 2.8 * atr
+            protective_stop = max(float(protective_stop), hard_stop, trailing_candidate)
+            active_stop = protective_stop
             stop_hit = float(row.close) <= active_stop
             profit_protect = (peak_close - float(entry_close) >= 1.5 * float(entry_atr)
                               and peak_close - float(row.close) >= 2.0 * atr)
@@ -647,7 +651,7 @@ def detect_swing_markers(df, code, sector_name="", current_market=None, current_
                               "score": snapshot["score"], "signal": "波段退出",
                               "reason": sell_reason})
                 in_swing = False
-                entry_close = entry_atr = peak_close = None
+                entry_close = entry_atr = peak_close = protective_stop = None
                 bars_held, weak_close_days = 0, 0
     return marks
 
