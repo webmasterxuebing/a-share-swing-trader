@@ -416,7 +416,7 @@ def historical_context_by_date(sector_name=""):
     return market_by_date, sector_by_date
 
 
-def detect_swing_markers(df, code, sector_name=""):
+def detect_swing_markers(df, code, sector_name="", current_market=None, current_sector_score=None):
     """Mark only the same full composite signals used by the live stock scanner."""
     market_by_date, sector_by_date = historical_context_by_date(sector_name)
     marks, in_swing = [], False
@@ -424,7 +424,14 @@ def detect_swing_markers(df, code, sector_name=""):
         row, prev = df.iloc[i], df.iloc[i-1]
         date = pd.to_datetime(row.date).strftime("%Y-%m-%d")
         market = market_by_date.get(date, {"score": None, "return_5d": None})
-        snapshot = calculate_signal_snapshot(row, prev, market, sector_by_date.get(date))
+        sector_score = sector_by_date.get(date)
+        # On the latest candle, reuse the exact context values from analyze()/scan.
+        if i == len(df) - 1:
+            if current_market is not None:
+                market = current_market
+            if current_sector_score is not None:
+                sector_score = current_sector_score
+        snapshot = calculate_signal_snapshot(row, prev, market, sector_score)
         atr = float(row.atr) if pd.notna(row.atr) else max(float(row.close) * 0.02, 0.01)
         buy_condition = snapshot["signal"] in ("强势关注", "关注买入")
         sell_condition = (row.close < row.ema20 and (row.ema5 < row.ema10 or row.macd < 0)) or (
@@ -552,7 +559,11 @@ def history(code):
         # Detect signals over the full 260-bar history so the first visible candle
         # is not incorrectly treated as the beginning of a swing.
         full_df = calc_indicators(get_history(code, 260))
-        markers_all = detect_swing_markers(full_df, code, get_stock_sector(code))
+        markers_all = detect_swing_markers(
+            full_df, code, get_stock_sector(code),
+            {"score": data.get("market_score")},
+            data.get("sector_score")
+        )
         df = full_df.tail(120).reset_index(drop=True)
         visible_dates = set(df["date"].dt.strftime("%Y-%m-%d"))
         markers = [m for m in markers_all if m["date"] in visible_dates]
