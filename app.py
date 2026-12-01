@@ -454,6 +454,34 @@ def detect_swing_markers(df, code, sector_name="", current_market=None, current_
     return marks
 
 
+def pair_swing_trades(markers, visible_sell_dates=None):
+    """Pair sequential buy/sell markers and calculate close-to-close returns."""
+    trades, pending_buy = [], None
+    for mark in markers:
+        if mark.get("type") == "buy":
+            pending_buy = mark
+        elif mark.get("type") == "sell" and pending_buy is not None:
+            buy_price = float(pending_buy.get("close") or 0)
+            sell_price = float(mark.get("close") or 0)
+            if buy_price > 0 and sell_price > 0:
+                ret = (sell_price / buy_price - 1) * 100
+                if visible_sell_dates is None or mark.get("date") in visible_sell_dates:
+                    trades.append({
+                        "buy_date": pending_buy.get("date"),
+                        "sell_date": mark.get("date"),
+                        "buy_price": round(buy_price, 3),
+                        "sell_price": round(sell_price, 3),
+                        "return_pct": round(ret, 2)
+                    })
+            pending_buy = None
+    returns = [t["return_pct"] for t in trades]
+    return {
+        "trades": trades,
+        "completed_count": len(trades),
+        "average_return_pct": round(float(np.mean(returns)), 2) if returns else None
+    }
+
+
 def score_market():
     return market_context()
 
@@ -567,6 +595,7 @@ def history(code):
         df = full_df.tail(120).reset_index(drop=True)
         visible_dates = set(df["date"].dt.strftime("%Y-%m-%d"))
         markers = [m for m in markers_all if m["date"] in visible_dates]
+        trade_stats = pair_swing_trades(markers_all, visible_dates)
         marker_by_date = {m["date"]: m for m in markers}
         candles = []
         for _, r in df.iterrows():
@@ -579,7 +608,9 @@ def history(code):
                 candle["swing_signal"] = marker_by_date[candle["date"]]
             candles.append(candle)
         return jsonify({"summary": {k:v for k,v in data.items() if k != "history"},
-                        "candles": candles, "swing_markers": markers})
+                        "candles": candles, "swing_markers": markers,
+                        "swing_trades": trade_stats["trades"],
+                        "trade_stats": {k: v for k, v in trade_stats.items() if k != "trades"}})
     except Exception as exc:
         return jsonify({"error": str(exc)}), 502
 
