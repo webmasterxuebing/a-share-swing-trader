@@ -14,7 +14,7 @@ h1{font-size:23px;margin:0}small,.muted{color:var(--muted)}main{max-width:1550px
 textarea{width:min(680px,100%);height:76px;resize:vertical}button{background:#2463b5;border:0;cursor:pointer;font-weight:600;padding:11px 20px}button:disabled{opacity:.5;cursor:wait}
 .stats{display:grid;grid-template-columns:repeat(4,minmax(130px,1fr));gap:12px;margin:16px 0}.stat{background:#0c1728;border:1px solid var(--line);padding:14px;border-radius:10px}.stat b{display:block;font-size:23px;margin-top:5px}
 .marketbar{display:flex;gap:12px;flex-wrap:wrap;align-items:center;background:#0c1728;border:1px solid var(--line);padding:12px 14px;border-radius:9px;margin-top:14px}.marketbar strong{color:var(--blue)}
-.tablewrap{overflow:auto}table{width:100%;border-collapse:collapse;min-width:1050px}th,td{text-align:left;padding:11px;border-bottom:1px solid var(--line);white-space:nowrap}th{color:var(--muted);font-weight:500}.row{cursor:pointer}.row:hover{background:#1a2a42}.pill{padding:4px 8px;border-radius:20px;background:#26364e}.buy{color:var(--green)}.sell{color:var(--red)}#chart{height:520px}.error{color:#ff9d9d;margin:8px 0}.footer{color:var(--muted);font-size:12px;margin-top:18px}.score{font-weight:700;color:#f3c969}
+.tablewrap{overflow:auto}table{width:100%;border-collapse:collapse;min-width:1050px}th,td{text-align:left;padding:11px;border-bottom:1px solid var(--line);white-space:nowrap}th{color:var(--muted);font-weight:500}.row{cursor:pointer}.row:hover{background:#1a2a42}.pill{padding:4px 8px;border-radius:20px;background:#26364e}.buy{color:var(--green)}.sell{color:var(--red)}#chart{height:520px}.chart-pinned{padding:10px 12px;margin:0 0 10px;background:#0c1728;border:1px solid #344966;border-radius:8px;color:#e8eef8;min-height:42px;font-variant-numeric:tabular-nums}.chart-pinned .muted{color:#9aabc2}.error{color:#ff9d9d;margin:8px 0}.footer{color:var(--muted);font-size:12px;margin-top:18px}.score{font-weight:700;color:#f3c969}
 .trade-stats{display:flex;gap:18px;flex-wrap:wrap;padding:12px 0;color:var(--muted)}.trade-stats strong{font-size:18px;color:var(--text)}.trade-table{min-width:650px}.trade-table .positive{color:var(--green);font-weight:700}.trade-table .negative{color:var(--red);font-weight:700}
 @media(max-width:700px){main{padding:12px}header{padding:16px}.stats{grid-template-columns:repeat(2,1fr)}#chart{height:420px}}
 </style>
@@ -29,7 +29,7 @@ textarea{width:min(680px,100%);height:76px;resize:vertical}button{background:#24
 <div class="stats"><div class="stat"><span class="muted">扫描成功</span><b id="count">0</b></div><div class="stat"><span class="muted">强势关注/关注买入</span><b id="buys" class="buy">0</b></div><div class="stat"><span class="muted">等待回踩</span><b id="waits">0</b></div><div class="stat"><span class="muted">观望/暂不介入</span><b id="sells" class="sell">0</b></div></div>
 <div id="errors" class="error"></div><div class="tablewrap"><table><thead><tr><th>代码</th><th>股票名称</th><th>所属行业</th><th>最新收盘</th><th>涨跌幅</th><th>综合评分</th><th>信号</th><th>大盘</th><th>板块</th><th>EMA20</th><th>RSI</th><th>量比</th><th>日期</th></tr></thead><tbody id="tbody"><tr><td colspan="13" class="muted">点击开始扫描，选择股票查看K线</td></tr></tbody></table></div>
 </section>
-<section class="panel"><h3 id="chartTitle">个股K线与趋势均线</h3><div class="muted">点击上方股票行加载日K线。综合评分会显示各维度得分及缺失数据提示。</div><div id="chart"></div>
+<section class="panel"><h3 id="chartTitle">个股K线与趋势均线</h3><div class="muted">点击上方股票行加载日K线。综合评分会显示各维度得分及缺失数据提示。</div><div id="chartPinnedInfo" class="chart-pinned">点击K线中的任意交易日，锁定该日行情；再次点击其他日期才会切换。</div><div id="chart"></div>
 <div id="tradeStats" class="trade-stats">历史已完成回转：<strong>—</strong>　平均收益率：<strong>—</strong></div>
 <div class="tablewrap"><table class="trade-table"><thead><tr><th>买入日期</th><th>买入参考价</th><th>卖出日期</th><th>卖出参考价</th><th>本次收益率</th></tr></thead><tbody id="tradeBody"><tr><td colspan="5" class="muted">选择股票后显示历史买卖配对收益</td></tr></tbody></table></div>
 <div id="reasons" class="muted"></div></section>
@@ -75,7 +75,18 @@ async function loadChart(code){
   const tradeBySellDate=Object.fromEntries(trades.map(t=>[t.sell_date,t]));
   const buyTrace={x:buys.map(m=>m.date),y:buys.map(m=>m.price),text:buys.map(m=>"买"),customdata:buys.map(m=>m.reason+"；参考收盘价："+m.close),type:"scatter",mode:"markers+text",name:"波段买点",textposition:"bottom center",textfont:{color:"#16c784",size:13},marker:{symbol:"triangle-up",size:13,color:"#16c784",line:{width:1,color:"#ffffff"}},hovertemplate:"%{x|%Y年%m月%d日}<br>波段买点：%{customdata}<extra></extra>"};
   const sellTrace={x:sells.map(m=>m.date),y:sells.map(m=>m.price),text:sells.map(m=>"卖"),customdata:sells.map(m=>{const t=tradeBySellDate[m.date];return m.reason+"；参考收盘价："+m.close+(t?"；本次配对收益率："+(t.return_pct>0?"+":"")+t.return_pct+"%":"；未找到图表范围内的配对买点")}),type:"scatter",mode:"markers+text",name:"波段卖点",textposition:"top center",textfont:{color:"#ea5455",size:13},marker:{symbol:"triangle-down",size:13,color:"#ea5455",line:{width:1,color:"#ffffff"}},hovertemplate:"%{x|%Y年%m月%d日}<br>波段卖点：%{customdata}<extra></extra>"};
-  Plotly.newPlot("chart",[candle,...lines,buyTrace,sellTrace],{paper_bgcolor:"#121d30",plot_bgcolor:"#121d30",font:{color:"#dce6f5"},hovermode:"x",xaxis:{rangeslider:{visible:false},gridcolor:"#26364e",showspikes:true,spikemode:"across",spikesnap:"cursor",spikethickness:1,spikedash:"dash",spikecolor:"#f3c969"},yaxis:{gridcolor:"#26364e"},legend:{orientation:"h"},margin:{l:55,r:20,t:15,b:40}},{responsive:true});
+  await Plotly.newPlot("chart",[candle,...lines,buyTrace,sellTrace],{paper_bgcolor:"#121d30",plot_bgcolor:"#121d30",font:{color:"#dce6f5"},hovermode:"x",xaxis:{rangeslider:{visible:false},gridcolor:"#26364e",showspikes:true,spikemode:"across",spikesnap:"cursor",spikethickness:1,spikedash:"dash",spikecolor:"#f3c969"},yaxis:{gridcolor:"#26364e"},legend:{orientation:"h"},margin:{l:55,r:20,t:15,b:40}},{responsive:true});
+  const chartEl=document.getElementById("chart");
+  chartEl.removeAllListeners?.("plotly_click");
+  chartEl.on("plotly_click",ev=>{
+   const pt=ev?.points?.[0];if(!pt)return;
+   const date=String(pt.x);const idx=x.findIndex(v=>String(v)===date);if(idx<0)return;
+   const bar=c[idx],fmtNum=v=>v===null||v===undefined?"—":Number(v).toFixed(2);
+   const buy=buys.find(m=>String(m.date)===date),sell=sells.find(m=>String(m.date)===date);
+   const marker=buy?"｜波段买点："+(buy.reason||"触发买入条件")+"｜评分："+fmt(buy.score):sell?"｜波段卖点："+(sell.reason||"触发卖出条件"):"｜当日无波段买卖标记";
+   document.getElementById("chartPinnedInfo").innerHTML="<strong>已锁定："+date+"</strong>　开 "+fmtNum(bar.open)+"　高 "+fmtNum(bar.high)+"　低 "+fmtNum(bar.low)+"　收 "+fmtNum(bar.close)+"　｜EMA5 "+fmtNum(bar.ema5)+"　EMA10 "+fmtNum(bar.ema10)+"　EMA20 "+fmtNum(bar.ema20)+"　EMA60 "+fmtNum(bar.ema60)+marker;
+   Plotly.relayout(chartEl,{shapes:[{type:"line",xref:"x",yref:"paper",x0:date,x1:date,y0:0,y1:1,line:{color:"#f3c969",width:1.5,dash:"dash"}}]});
+  });
   const avg=tradeStats.average_return_pct;
   document.getElementById("tradeStats").innerHTML="历史已完成回转：<strong>"+(tradeStats.completed_count||0)+" 笔</strong>　平均收益率：<strong class='"+(avg===null?"":avg>=0?"buy":"sell")+"'>"+(avg===null?"暂无":(avg>0?"+":"")+avg+"%")+"</strong>　<span>按买卖日收盘价计算，未扣佣金及税费</span>";
   document.getElementById("tradeBody").innerHTML=trades.length?trades.map(t=>'<tr><td>'+t.buy_date+'</td><td>'+t.buy_price+'</td><td>'+t.sell_date+'</td><td>'+t.sell_price+'</td><td class="'+(t.return_pct>=0?"positive":"negative")+'">'+(t.return_pct>0?"+":"")+t.return_pct+'%</td></tr>').join(""):'<tr><td colspan="5" class="muted">当前显示区间暂无已完成的买入→卖出配对；未卖出的买点不计入平均收益率</td></tr>';
