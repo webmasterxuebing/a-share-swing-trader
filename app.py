@@ -528,7 +528,7 @@ def scan():
     market = market_context()
 
     def scan_one(code):
-        data = analyze(code, market_data=market, include_sector=False, allow_history_fallback=False)
+        data = analyze(code, market_data=market, include_sector=True, allow_history_fallback=False)
         data.pop("history", None)
         return data
 
